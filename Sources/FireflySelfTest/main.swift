@@ -1,0 +1,160 @@
+import Foundation
+import FireflyCore
+
+private struct TestFailure: Error, CustomStringConvertible {
+    let description: String
+}
+
+private func expect(_ condition: Bool, _ message: String) throws {
+    if !condition {
+        throw TestFailure(description: message)
+    }
+}
+
+private func runTest(_ name: String, _ block: () throws -> Void) -> Bool {
+    do {
+        try block()
+        print("  ✓ \(name)")
+        return true
+    } catch {
+        fputs("  ✗ \(name): \(error)\n", stderr)
+        return false
+    }
+}
+
+let shanghaiTZ = TimeZone(identifier: "Asia/Shanghai")!
+var passed = 0
+var failed = 0
+
+@MainActor
+func check(_ name: String, _ block: () throws -> Void) {
+    if runTest(name, block) {
+        passed += 1
+    } else {
+        failed += 1
+    }
+}
+
+print("Running FireflyCore tests...")
+
+check("AgyParser parses non-TTY TSV + ISO-8601 UTC output") {
+    let sample = """
+    Gemini Models\tWeekly Limit Remaining\t51%\t2026-12-04T17:21:08Z
+    Gemini Models\tFive Hour Limit Remaining\t92%\t2026-11-30T10:20:27Z
+    Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z
+    Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z
+    """
+    let now = Date(timeIntervalSince1970: 1_796_017_200)
+    let snap = try AgyParser.parse(sample, now: now, defaultTimeZone: shanghaiTZ)
+
+    try expect(snap.groups.count == 2, "expected 2 groups")
+    try expect(snap.groups[0].displayName == "Gemini", "expected Gemini")
+    try expect(snap.groups[0].windows[0].kind == .fiveHour && snap.groups[0].windows[0].remainingPercent == 92, "expected 5h 92%")
+    try expect(snap.groups[0].windows[1].kind == .weekly && snap.groups[0].windows[1].remainingPercent == 51, "expected 7d 51%")
+    try expect(snap.groups[1].allNotStarted, "1970 sentinel should mark unused")
+}
+
+check("CodexParser parses app-server account/read + account/rateLimits/read NDJSON") {
+    let ndjson = """
+    {"id":1,"result":{"codexHome":"/Users/demo/.codex"}}
+    {"id":3,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":2,"windowDurationMins":43200,"resetsAt":1798297981},"secondary":null,"planType":"free"}}}
+    {"id":2,"result":{"account":{"type":"chatgpt","email":"demo@example.com","planType":"prolite"}}}
+    """
+    let snap = try CodexParser.parseAppServerNDJSON(ndjson, now: Date(timeIntervalSince1970: 1_796_022_523))
+
+    try expect(snap.provider == .codex, "expected codex provider")
+    try expect(snap.plan == "Pro 100", "prolite should map to Pro 100, got \(String(describing: snap.plan))")
+    try expect(snap.account == "demo@example.com", "expected email")
+    try expect(snap.groups.count == 1 && snap.groups[0].windows.count == 1, "expected 1 monthly window")
+    let w = snap.groups[0].windows[0]
+    try expect(w.kind == .monthly, "43200m should classify as monthly")
+    try expect(w.remainingPercent == 98 && w.usedPercent == 2, "expected 98% left / 2% used")
+    try expect(w.resetsAt != nil, "expected valid reset timestamp")
+}
+
+check("ClaudeParser parses Pro/Max subscription windows") {
+    let sample = """
+    Current session: 12% used · resets 7pm (Asia/Shanghai)
+    Current week (all models): 81% used · resets Dec 4 at 6am (Asia/Shanghai)
+    """
+    let now = Date(timeIntervalSince1970: 1_796_017_200) // 2026-11-30 13:40 CST
+    let snap = try ClaudeParser.parse(sample, now: now, defaultTimeZone: shanghaiTZ)
+
+    try expect(snap.groups.count == 1, "expected 1 Claude group")
+    let ws = snap.groups[0].windows
+    try expect(ws.count == 2, "expected 2 windows")
+    try expect(ws[0].kind == .fiveHour && ws[0].remainingPercent == 88, "expected 5h 88% left")
+    try expect(ws[1].kind == .weekly && ws[1].remainingPercent == 19, "expected 7d 19% left")
+    try expect(ws[0].resetsAt != nil && ws[1].resetsAt != nil, "expected parsed reset times")
+}
+
+check("ClaudeParser handles API-key session-only /usage output gracefully") {
+    let sample = """
+    Estimated cost:        $0.0000
+    Total duration (API):  0s
+    Total duration (wall): 2s
+    Usage:                 0 input, 0 output, 0 cache read, 0 cache write
+    """
+    let snap = try ClaudeParser.parse(sample)
+    try expect(snap.plan == "API", "expected API plan badge")
+    try expect(snap.statusNote != nil, "expected descriptive note")
+    try expect(snap.groups[0].windows.isEmpty, "expected no cycle windows in API mode")
+}
+
+check("QuotaHistoryEngine filters stale Antigravity replica rollbacks") {
+    var history = QuotaHistoryData()
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    let newReset = t0.addingTimeInterval(6 * 24 * 3600)
+    let oldReset = t0.addingTimeInterval(1 * 24 * 3600)
+
+    let fresh = ProviderQuotaSnapshot(
+        provider: .antigravity,
+        fetchedAt: t0,
+        groups: [
+            QuotaGroup(provider: .antigravity, name: "Gemini Models", windows: [
+                QuotaWindow(provider: .antigravity, group: "Gemini Models", rawLabel: "Weekly", kind: .weekly, remainingPercent: 95, resetsAt: newReset, resetRaw: "new")
+            ])
+        ]
+    )
+    _ = QuotaHistoryEngine.reconcileAndRecord(providerSnapshot: fresh, history: &history)
+
+    let stale = ProviderQuotaSnapshot(
+        provider: .antigravity,
+        fetchedAt: t0.addingTimeInterval(600),
+        groups: [
+            QuotaGroup(provider: .antigravity, name: "Gemini Models", windows: [
+                QuotaWindow(provider: .antigravity, group: "Gemini Models", rawLabel: "Weekly", kind: .weekly, remainingPercent: 5, resetsAt: oldReset, resetRaw: "old")
+            ])
+        ]
+    )
+    let out = QuotaHistoryEngine.reconcileAndRecord(providerSnapshot: stale, history: &history)
+    try expect(out.groups[0].windows[0].remainingPercent == 95, "stale rollback must preserve 95%")
+}
+
+check("Relative update formatter never prints '0 分钟前更新'") {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    try expect(QuotaTimeFormatter.formatRelativeUpdate(t0, now: t0.addingTimeInterval(55)) == "刚刚更新", "55s -> 刚刚更新")
+    try expect(QuotaTimeFormatter.formatRelativeUpdate(t0, now: t0.addingTimeInterval(65)) == "1 分钟前更新", "65s -> 1 分钟前更新")
+}
+
+check("ReleaseVerification checks SemVer, trusted URLs and SHA256SUMS.txt") {
+    try expect(ReleaseVerification.isNewer(remote: "v0.3.0", than: "0.2.0"), "v0.3.0 > 0.2.0")
+    try expect(!ReleaseVerification.isNewer(remote: "0.2.0", than: "0.2.0"), "same version")
+
+    let trusted = URL(string: "https://github.com/9Ashwin/firefly/releases/download/v0.2.0/Firefly-macOS-Universal.dmg")!
+    let untrusted = URL(string: "https://evil.example.com/Firefly.dmg")!
+    try expect(ReleaseVerification.isTrustedURL(trusted), "official URL must pass")
+    try expect(!ReleaseVerification.isTrustedURL(untrusted), "untrusted URL must fail")
+
+    let sums = "ee65186eb982af908e0c6e1999966f625336fc629247d55f65759b327fdd3da6  Firefly-macOS-Universal.dmg\n"
+    try expect(
+        ReleaseVerification.parseExpectedSHA256(from: sums, assetName: "Firefly-macOS-Universal.dmg")
+            == "ee65186eb982af908e0c6e1999966f625336fc629247d55f65759b327fdd3da6",
+        "sha256 parse mismatch"
+    )
+}
+
+print("Summary: \(passed) passed, \(failed) failed")
+if failed > 0 {
+    exit(1)
+}

@@ -2,9 +2,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="AgyQuota"
-BUNDLE_ID="dev.ashwin.agy-quota"
-VERSION="${1:-0.1.0}"
+APP_NAME="Firefly"
+BUNDLE_ID="dev.ashwin.firefly"
+VERSION="${1:-0.2.0}"
 VERSION="${VERSION#v}"
 ICON_SRC="${ROOT_DIR}/assets/app-icon.png"
 DIST_DIR="${ROOT_DIR}/dist"
@@ -15,7 +15,7 @@ ZIP_PATH="${DIST_DIR}/${APP_NAME}-macOS-Universal.zip"
 cd "${ROOT_DIR}"
 
 echo "==> Running tests..."
-swift run AgyQuotaSelfTest
+swift run FireflySelfTest
 
 echo "==> Building ${APP_NAME} Universal (arm64 + x86_64)..."
 swift build -c release --arch arm64 --arch x86_64 --product "${APP_NAME}"

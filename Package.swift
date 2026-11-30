@@ -2,28 +2,28 @@
 import PackageDescription
 
 let package = Package(
-    name: "AgyQuota",
+    name: "Firefly",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .library(name: "AgyQuotaCore", targets: ["AgyQuotaCore"]),
-        .executable(name: "AgyQuota", targets: ["AgyQuota"])
+        .library(name: "FireflyCore", targets: ["FireflyCore"]),
+        .executable(name: "Firefly", targets: ["Firefly"])
     ],
     targets: [
         .target(
-            name: "AgyQuotaCore",
-            path: "Sources/AgyQuotaCore"
+            name: "FireflyCore",
+            path: "Sources/FireflyCore"
         ),
         .executableTarget(
-            name: "AgyQuota",
-            dependencies: ["AgyQuotaCore"],
-            path: "Sources/AgyQuota"
+            name: "Firefly",
+            dependencies: ["FireflyCore"],
+            path: "Sources/Firefly"
         ),
         .executableTarget(
-            name: "AgyQuotaSelfTest",
-            dependencies: ["AgyQuotaCore"],
-            path: "Sources/AgyQuotaSelfTest"
+            name: "FireflySelfTest",
+            dependencies: ["FireflyCore"],
+            path: "Sources/FireflySelfTest"
         )
     ]
 )

@@ -18,15 +18,15 @@ jobs:
 
       - name: Run tests & build Universal DMG/ZIP
         run: |
-          VERSION="${GITHUB_REF_NAME:-0.1.0}"
+          VERSION="${GITHUB_REF_NAME:-0.2.0}"
           bash scripts/package-release.sh "${VERSION}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: agy-quota-macos-universal
+          name: firefly-macos-universal
           path: |
-            dist/AgyQuota-macOS-Universal.dmg
-            dist/AgyQuota-macOS-Universal.zip
+            dist/Firefly-macOS-Universal.dmg
+            dist/Firefly-macOS-Universal.zip
             dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -37,14 +37,14 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
-              dist/AgyQuota-macOS-Universal.dmg \
-              dist/AgyQuota-macOS-Universal.zip \
+              dist/Firefly-macOS-Universal.dmg \
+              dist/Firefly-macOS-Universal.zip \
               dist/SHA256SUMS.txt --clobber
           else
             gh release create "${TAG}" \
-              dist/AgyQuota-macOS-Universal.dmg \
-              dist/AgyQuota-macOS-Universal.zip \
+              dist/Firefly-macOS-Universal.dmg \
+              dist/Firefly-macOS-Universal.zip \
               dist/SHA256SUMS.txt \
-              --title "AgyQuota ${TAG} (macOS Universal)" \
+              --title "Firefly ${TAG} (macOS Universal)" \
               --generate-notes
           fi

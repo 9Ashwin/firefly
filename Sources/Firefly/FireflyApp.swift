@@ -1,5 +1,5 @@
 import AppKit
-import AgyQuotaCore
+import FireflyCore
 import SwiftUI
 
 @MainActor
@@ -7,33 +7,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         QuotaStore.shared.startIfNeeded()
-    }
-}
-
-private struct MenuBarLabelView: View {
-    let store: QuotaStore
-
-    var body: some View {
-        Image(
-            nsImage: MenuBarIconRenderer.render(
-                windows: store.snapshot?.menuBarWindows ?? [],
-                mode: store.displayMode,
-                isRefreshing: store.isRefreshing
-            )
-        )
+        UpdateManager.shared.scheduleSilentStartupCheck()
     }
 }
 
 @main
-struct AgyQuotaApp: App {
+struct FireflyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private let store = QuotaStore.shared
+    private let updater = UpdateManager.shared
+    private let menuBarIcon = MenuBarIconRenderer.render()
 
     var body: some Scene {
         MenuBarExtra {
-            PopoverView(store: store)
+            PopoverView(store: store, updater: updater)
         } label: {
-            MenuBarLabelView(store: store)
+            Image(nsImage: menuBarIcon)
         }
         .menuBarExtraStyle(.window)
     }

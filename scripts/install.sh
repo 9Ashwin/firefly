@@ -2,17 +2,18 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="AgyQuota"
+APP_NAME="Firefly"
 APP_BUNDLE="/Applications/${APP_NAME}.app"
-BUNDLE_ID="dev.ashwin.agy-quota"
-VERSION="0.1.0"
+BUNDLE_ID="dev.ashwin.firefly"
+VERSION="0.2.0"
 ICON_SRC="${ROOT_DIR}/assets/app-icon.png"
 
 echo "==> Building ${APP_NAME} (release)..."
 cd "${ROOT_DIR}"
 swift build -c release --product "${APP_NAME}"
+BIN_DIR="$(swift build -c release --product "${APP_NAME}" --show-bin-path)"
+BIN_PATH="${BIN_DIR}/${APP_NAME}"
 
-BIN_PATH="${ROOT_DIR}/.build/release/${APP_NAME}"
 if [[ ! -x "${BIN_PATH}" ]]; then
   echo "Error: release binary not found at ${BIN_PATH}" >&2
   exit 1
@@ -70,7 +71,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>
