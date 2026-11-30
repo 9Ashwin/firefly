@@ -62,8 +62,25 @@ enum AgentCLIRunner {
             "/opt/homebrew/bin/\(name)",
             "/usr/local/bin/\(name)",
             "\(home)/.npm-global/bin/\(name)",
+            "\(home)/.volta/bin/\(name)",
+            "\(home)/.bun/bin/\(name)",
+            "\(home)/Library/pnpm/\(name)",
+            "\(home)/.asdf/shims/\(name)",
+            "\(home)/.local/share/mise/shims/\(name)",
             "/usr/bin/\(name)"
         ]
+
+        // Include nvm-installed Node versions (newest first) for npm-installed CLIs like codex/claude.
+        let nvmVersionsDir = "\(home)/.nvm/versions/node"
+        if let versions = try? fm.contentsOfDirectory(atPath: nvmVersionsDir) {
+            for version in versions.sorted(by: >) {
+                candidates.append("\(nvmVersionsDir)/\(version)/bin/\(name)")
+            }
+        }
+
+        if provider == .codex {
+            candidates.append("/Applications/Codex.app/Contents/Resources/codex")
+        }
 
         if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
             for dir in pathEnv.split(separator: ":") {
@@ -97,8 +114,17 @@ enum AgentCLIRunner {
             return try AgyParser.parse(out, now: Date())
 
         case .codex:
-            let out = try await runCodexAppServer(binary: binary, timeoutSeconds: 10)
-            return try CodexParser.parseAppServerNDJSON(out, now: Date())
+            do {
+                let out = try await runCodexAppServer(binary: binary, timeoutSeconds: 12)
+                return try CodexParser.parseAppServerNDJSON(out, now: Date())
+            } catch let appServerError {
+                // Fallback for older codex CLI builds (without app-server) or transient RPC errors:
+                // read the latest rate_limits snapshot from local Codex CLI session rollouts.
+                if let fallback = readLatestCodexSessionRollout() {
+                    return fallback
+                }
+                throw appServerError
+            }
 
         case .claudeCode:
             let out = try await runSimpleCommand(
@@ -111,11 +137,24 @@ enum AgentCLIRunner {
         }
     }
 
-    private static func baseEnvironment() -> [String: String] {
+    private static func baseEnvironment(forBinary binary: String? = nil) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
+        var pathParts: [String] = []
+        if let binary {
+            let binDir = URL(fileURLWithPath: binary).deletingLastPathComponent().path
+            if !binDir.isEmpty { pathParts.append(binDir) }
+        }
+        pathParts.append(contentsOf: [
+            "\(home)/.local/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.bun/bin",
+            existingPath
+        ])
+        env["PATH"] = pathParts.joined(separator: ":")
         env["NO_COLOR"] = "1"
         applySystemProxy(to: &env)
         return env
@@ -182,7 +221,7 @@ enum AgentCLIRunner {
                 process.executableURL = URL(fileURLWithPath: binary)
                 process.arguments = arguments
                 process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-                process.environment = baseEnvironment()
+                process.environment = baseEnvironment(forBinary: binary)
 
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()
@@ -268,7 +307,7 @@ enum AgentCLIRunner {
                 process.executableURL = URL(fileURLWithPath: binary)
                 process.arguments = ["app-server"]
                 process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-                process.environment = baseEnvironment()
+                process.environment = baseEnvironment(forBinary: binary)
 
                 let stdinPipe = Pipe()
                 let stdoutPipe = Pipe()
@@ -278,6 +317,8 @@ enum AgentCLIRunner {
                 process.standardError = stderrPipe
 
                 let collected = LockedBox("")
+                let gotId2 = LockedBox(false)
+                let gotId3 = LockedBox(false)
                 let done = DispatchSemaphore(value: 0)
                 let finishedFlag = LockedBox(false)
 
@@ -298,9 +339,30 @@ enum AgentCLIRunner {
                     if let text = String(data: chunk, encoding: .utf8) {
                         let updated = collected.get() + text
                         collected.set(updated)
-                        if updated.contains("\"id\":2") && updated.contains("\"id\":3") {
-                            handle.readabilityHandler = nil
-                            finishOnce()
+
+                        // Only inspect complete newline-terminated JSON lines so we never
+                        // terminate codex app-server mid-line while a response is still streaming.
+                        let completePrefix: Substring
+                        if let lastNL = updated.lastIndex(of: "\n") {
+                            completePrefix = updated[..<lastNL]
+                        } else {
+                            completePrefix = ""
+                        }
+
+                        if !completePrefix.isEmpty {
+                            for line in completePrefix.split(separator: "\n") {
+                                guard let data = String(line).data(using: .utf8),
+                                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                                      let idVal = obj["id"] as? Int else {
+                                    continue
+                                }
+                                if idVal == 2 { gotId2.set(true) }
+                                if idVal == 3 { gotId3.set(true) }
+                            }
+                            if gotId2.get() && gotId3.get() {
+                                handle.readabilityHandler = nil
+                                finishOnce()
+                            }
                         }
                     }
                 }
@@ -314,7 +376,7 @@ enum AgentCLIRunner {
                 }
 
                 let requests = """
-                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"firefly","version":"0.2.0"}}}
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"firefly","version":"0.2.2"}}}
                 {"jsonrpc":"2.0","method":"initialized","params":{}}
                 {"jsonrpc":"2.0","id":2,"method":"account/read","params":{}}
                 {"jsonrpc":"2.0","id":3,"method":"account/rateLimits/read","params":{}}
@@ -333,12 +395,73 @@ enum AgentCLIRunner {
                 process.waitUntilExit()
 
                 let output = collected.get()
-                if waitResult == .timedOut && !output.contains("\"id\":3") {
+                if waitResult == .timedOut && !gotId3.get() {
                     continuation.resume(throwing: AgentRunnerError.timedOut(.codex))
                     return
                 }
                 continuation.resume(returning: output)
             }
         }
+    }
+
+    /// Scans the most recently modified local Codex rollout JSONL files (`~/.codex/sessions/`)
+    /// for the latest `rate_limits` record as a fallback when `codex app-server` is unavailable.
+    private static func readLatestCodexSessionRollout() -> ProviderQuotaSnapshot? {
+        let fm = FileManager.default
+        let codexHome: URL
+        if let envHome = ProcessInfo.processInfo.environment["CODEX_HOME"], !envHome.isEmpty {
+            codexHome = URL(fileURLWithPath: envHome, isDirectory: true)
+        } else {
+            codexHome = fm.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
+        }
+        let sessionsDir = codexHome.appendingPathComponent("sessions", isDirectory: true)
+        guard fm.fileExists(atPath: sessionsDir.path) else { return nil }
+
+        guard let enumerator = fm.enumerator(
+            at: sessionsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+
+        var files: [(url: URL, mtime: Date)] = []
+        for case let fileURL as URL in enumerator {
+            guard fileURL.pathExtension == "jsonl" else { continue }
+            guard let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  vals.isRegularFile == true else {
+                continue
+            }
+            files.append((fileURL, vals.contentModificationDate ?? .distantPast))
+        }
+
+        // Check up to the 8 newest session logs
+        for item in files.sorted(by: { $0.mtime > $1.mtime }).prefix(8) {
+            guard let data = readTailData(of: item.url, maxBytes: 512 * 1024) else {
+                continue
+            }
+            let text = String(decoding: data, as: UTF8.self)
+            if let parsed = CodexParser.parseSessionRollout(text, now: Date()) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private static func readTailData(of url: URL, maxBytes: Int) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        let truncated = fileSize > UInt64(maxBytes)
+        if truncated {
+            try? handle.seek(toOffset: fileSize - UInt64(maxBytes))
+        } else {
+            try? handle.seek(toOffset: 0)
+        }
+        guard let raw = try? handle.readToEnd() else { return nil }
+        if truncated, let firstNewline = raw.firstIndex(of: 0x0A) {
+            return raw[raw.index(after: firstNewline)...]
+        }
+        return raw
     }
 }

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Firefly"
 BUNDLE_ID="dev.ashwin.firefly"
-VERSION="${1:-0.2.1}"
+VERSION="${1:-0.2.2}"
 VERSION="${VERSION#v}"
 ICON_SRC="${ROOT_DIR}/assets/app-icon.png"
 DIST_DIR="${ROOT_DIR}/dist"

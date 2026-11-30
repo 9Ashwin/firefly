@@ -72,6 +72,29 @@ check("CodexParser parses app-server account/read + account/rateLimits/read NDJS
     try expect(w.resetsAt != nil, "expected valid reset timestamp")
 }
 
+check("CodexParser parses local session rollout snake_case rate_limits fallback") {
+    let rollout = """
+    {"timestamp":"2026-11-26T14:21:29.843Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":6.0,"window_minutes":10080,"resets_at":1796177262},"secondary":null,"plan_type":"prolite"}}}
+    """
+    guard let snap = CodexParser.parseSessionRollout(rollout) else {
+        throw TestFailure(description: "expected rollout snapshot")
+    }
+    try expect(snap.plan == "Pro 100", "expected Pro 100 plan")
+    try expect(snap.groups[0].windows.count == 1, "expected 1 weekly window")
+    try expect(snap.groups[0].windows[0].kind == .weekly, "10080m should classify as weekly")
+    try expect(snap.groups[0].windows[0].remainingPercent == 94, "expected 94% left")
+}
+
+check("CodexParser handles API-key account cleanly without throwing") {
+    let ndjson = """
+    {"id":2,"result":{"account":{"type":"apiKey","email":null,"planType":null}}}
+    {"id":3,"result":{"rateLimits":null}}
+    """
+    let snap = try CodexParser.parseAppServerNDJSON(ndjson)
+    try expect(snap.plan == "API", "expected API plan")
+    try expect(snap.statusNote != nil, "expected API mode note")
+}
+
 check("ClaudeParser parses Pro/Max subscription windows") {
     let sample = """
     Current session: 12% used · resets 7pm (Asia/Shanghai)

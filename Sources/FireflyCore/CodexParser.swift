@@ -4,17 +4,51 @@ public enum CodexParser {
     private struct RPCEnvelope: Decodable {
         let id: Int?
         let result: ResultPayload?
+        let error: RPCError?
+    }
+
+    private struct RPCError: Decodable {
+        let message: String?
     }
 
     private struct ResultPayload: Decodable {
         let account: AccountInfo?
         let rateLimits: RateLimitBucket?
         let rateLimitsByLimitId: [String: RateLimitBucket]?
+
+        enum CodingKeys: String, CodingKey {
+            case account
+            case rateLimits, rate_limits
+            case rateLimitsByLimitId, rate_limits_by_limit_id
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.account = try c.decodeIfPresent(AccountInfo.self, forKey: .account)
+            self.rateLimits = try c.decodeIfPresent(RateLimitBucket.self, forKey: .rateLimits)
+                ?? c.decodeIfPresent(RateLimitBucket.self, forKey: .rate_limits)
+            self.rateLimitsByLimitId = try c.decodeIfPresent([String: RateLimitBucket].self, forKey: .rateLimitsByLimitId)
+                ?? c.decodeIfPresent([String: RateLimitBucket].self, forKey: .rate_limits_by_limit_id)
+        }
     }
 
     private struct AccountInfo: Decodable {
+        let type: String?
         let email: String?
         let planType: String?
+
+        enum CodingKeys: String, CodingKey {
+            case type, email
+            case planType, plan_type
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.type = try c.decodeIfPresent(String.self, forKey: .type)
+            self.email = try c.decodeIfPresent(String.self, forKey: .email)
+            self.planType = try c.decodeIfPresent(String.self, forKey: .planType)
+                ?? c.decodeIfPresent(String.self, forKey: .plan_type)
+        }
     }
 
     private struct RateLimitBucket: Decodable {
@@ -23,12 +57,62 @@ public enum CodexParser {
         let primary: WindowEntry?
         let secondary: WindowEntry?
         let planType: String?
+
+        enum CodingKeys: String, CodingKey {
+            case limitId, limit_id
+            case limitName, limit_name
+            case primary, secondary
+            case planType, plan_type
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.limitId = try c.decodeIfPresent(String.self, forKey: .limitId)
+                ?? c.decodeIfPresent(String.self, forKey: .limit_id)
+            self.limitName = try c.decodeIfPresent(String.self, forKey: .limitName)
+                ?? c.decodeIfPresent(String.self, forKey: .limit_name)
+            self.primary = try c.decodeIfPresent(WindowEntry.self, forKey: .primary)
+            self.secondary = try c.decodeIfPresent(WindowEntry.self, forKey: .secondary)
+            self.planType = try c.decodeIfPresent(String.self, forKey: .planType)
+                ?? c.decodeIfPresent(String.self, forKey: .plan_type)
+        }
     }
 
     private struct WindowEntry: Decodable {
         let usedPercent: Double
         let windowDurationMins: Int?
         let resetsAt: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case usedPercent, used_percent
+            case windowDurationMins, window_minutes
+            case resetsAt, resets_at
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let v = try c.decodeIfPresent(Double.self, forKey: .usedPercent) {
+                self.usedPercent = v
+            } else if let v = try c.decodeIfPresent(Double.self, forKey: .used_percent) {
+                self.usedPercent = v
+            } else {
+                throw DecodingError.keyNotFound(CodingKeys.usedPercent, .init(codingPath: decoder.codingPath, debugDescription: "Missing usedPercent"))
+            }
+            self.windowDurationMins = try c.decodeIfPresent(Int.self, forKey: .windowDurationMins)
+                ?? c.decodeIfPresent(Int.self, forKey: .window_minutes)
+            self.resetsAt = try c.decodeIfPresent(Double.self, forKey: .resetsAt)
+                ?? c.decodeIfPresent(Double.self, forKey: .resets_at)
+        }
+    }
+
+    private struct RolloutLine: Decodable {
+        struct Payload: Decodable {
+            let type: String?
+            let rate_limits: RateLimitBucket?
+        }
+        let timestamp: String?
+        let type: String?
+        let payload: Payload?
     }
 
     /// Parses NDJSON lines returned by `codex app-server` for `account/read` (id=2) and `account/rateLimits/read` (id=3).
@@ -40,17 +124,27 @@ public enum CodexParser {
 
         let decoder = JSONDecoder()
         var email: String?
+        var accountType: String?
         var accountPlan: String?
+        var sawAccountReply = false
         var bucket: RateLimitBucket?
+        var rpcErrorMessage: String?
 
         for line in trimmed.split(whereSeparator: \.isNewline) {
             let lineStr = String(line).trimmingCharacters(in: .whitespaces)
             guard lineStr.hasPrefix("{"), let data = lineStr.data(using: .utf8) else { continue }
-            guard let env = try? decoder.decode(RPCEnvelope.self, from: data), let result = env.result else {
-                continue
-            }
+            guard let env = try? decoder.decode(RPCEnvelope.self, from: data) else { continue }
 
+            if let errMsg = env.error?.message, !errMsg.isEmpty, env.id == 3 || rpcErrorMessage == nil {
+                rpcErrorMessage = errMsg
+            }
+            guard let result = env.result else { continue }
+
+            if env.id == 2 {
+                sawAccountReply = true
+            }
             if let acct = result.account {
+                if let t = acct.type, !t.isEmpty { accountType = t }
                 if let e = acct.email, !e.isEmpty { email = e }
                 if let p = acct.planType, !p.isEmpty { accountPlan = p }
             }
@@ -62,35 +156,126 @@ public enum CodexParser {
         }
 
         let planDisplay = formatPlanName(accountPlan ?? bucket?.planType)
+        let windows = extractWindows(from: bucket)
+
+        if !windows.isEmpty {
+            let group = QuotaGroup(
+                provider: .codex,
+                name: "Codex",
+                subtitle: email,
+                plan: planDisplay,
+                windows: windows
+            )
+            return ProviderQuotaSnapshot(
+                provider: .codex,
+                fetchedAt: now,
+                account: email,
+                plan: planDisplay,
+                groups: [group]
+            )
+        }
+
+        if let accountType, accountType.lowercased().contains("api") {
+            let note = "当前为 API Key 模式，无周期限额"
+            let group = QuotaGroup(
+                provider: .codex,
+                name: "Codex",
+                subtitle: email,
+                plan: "API",
+                statusNote: note,
+                windows: []
+            )
+            return ProviderQuotaSnapshot(
+                provider: .codex,
+                fetchedAt: now,
+                account: email,
+                plan: "API",
+                groups: [group],
+                statusNote: note
+            )
+        }
+
+        if sawAccountReply && accountType == nil && email == nil {
+            let note = "尚未登录 Codex，请在终端运行 codex login"
+            let group = QuotaGroup(
+                provider: .codex,
+                name: "Codex",
+                statusNote: note,
+                windows: []
+            )
+            return ProviderQuotaSnapshot(
+                provider: .codex,
+                fetchedAt: now,
+                groups: [group],
+                statusNote: note
+            )
+        }
+
+        if let rpcErrorMessage {
+            throw NSError(
+                domain: "CodexParser",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: rpcErrorMessage]
+            )
+        }
+
+        throw QuotaParserError.noQuotaRowsFound
+    }
+
+    /// Fallback parser for local Codex CLI session rollout files (`~/.codex/sessions/**/*.jsonl`).
+    /// Scans lines in reverse to find the most recent `token_count` event carrying `rate_limits`.
+    public static func parseSessionRollout(_ content: String, now: Date = Date()) -> ProviderQuotaSnapshot? {
+        let decoder = JSONDecoder()
+        let lines = content.split(whereSeparator: \.isNewline)
+
+        var fallbackSnapshot: ProviderQuotaSnapshot?
+
+        for rawLine in lines.reversed() {
+            guard rawLine.contains("\"rate_limits\"") else { continue }
+            guard let data = String(rawLine).data(using: .utf8),
+                  let entry = try? decoder.decode(RolloutLine.self, from: data),
+                  let bucket = entry.payload?.rate_limits else {
+                continue
+            }
+
+            let windows = extractWindows(from: bucket)
+            guard !windows.isEmpty else { continue }
+
+            let planDisplay = formatPlanName(bucket.planType)
+            let fetchedAt = entry.timestamp.flatMap { AgyParser.parseResetDate($0) } ?? now
+            let group = QuotaGroup(
+                provider: .codex,
+                name: "Codex",
+                subtitle: "本地会话记录",
+                plan: planDisplay,
+                windows: windows
+            )
+            let snapshot = ProviderQuotaSnapshot(
+                provider: .codex,
+                fetchedAt: fetchedAt,
+                plan: planDisplay,
+                groups: [group]
+            )
+            if bucket.limitId == nil || bucket.limitId == "codex" {
+                return snapshot
+            }
+            if fallbackSnapshot == nil {
+                fallbackSnapshot = snapshot
+            }
+        }
+        return fallbackSnapshot
+    }
+
+    private static func extractWindows(from bucket: RateLimitBucket?) -> [QuotaWindow] {
+        guard let bucket else { return [] }
         var windows: [QuotaWindow] = []
-
-        if let bucket {
-            if let primary = bucket.primary {
-                windows.append(makeWindow(from: primary, group: "Codex", fallbackLabel: "Primary"))
-            }
-            if let secondary = bucket.secondary {
-                windows.append(makeWindow(from: secondary, group: "Codex", fallbackLabel: "Secondary"))
-            }
+        if let primary = bucket.primary {
+            windows.append(makeWindow(from: primary, group: "Codex", fallbackLabel: "Primary"))
         }
-
-        guard !windows.isEmpty else {
-            throw QuotaParserError.noQuotaRowsFound
+        if let secondary = bucket.secondary {
+            windows.append(makeWindow(from: secondary, group: "Codex", fallbackLabel: "Secondary"))
         }
-
-        let group = QuotaGroup(
-            provider: .codex,
-            name: "Codex",
-            subtitle: email,
-            plan: planDisplay,
-            windows: windows
-        )
-        return ProviderQuotaSnapshot(
-            provider: .codex,
-            fetchedAt: now,
-            account: email,
-            plan: planDisplay,
-            groups: [group]
-        )
+        return windows
     }
 
     private static func makeWindow(from entry: WindowEntry, group: String, fallbackLabel: String) -> QuotaWindow {
