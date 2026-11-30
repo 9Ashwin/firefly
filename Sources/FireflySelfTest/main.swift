@@ -95,6 +95,41 @@ check("CodexParser handles API-key account cleanly without throwing") {
     try expect(snap.statusNote != nil, "expected API mode note")
 }
 
+check("CodexParser handles custom relay provider (requiresOpenaiAuth=false & config.toml)") {
+    let ndjson = """
+    {"id":2,"result":{"account":null,"requiresOpenaiAuth":false}}
+    {"id":3,"result":{"rateLimits":{"primary":null,"secondary":null}}}
+    """
+    let snap = try CodexParser.parseAppServerNDJSON(ndjson)
+    try expect(snap.plan == "API", "expected API plan for custom relay")
+    try expect(snap.statusNote?.contains("自定义中转") == true, "expected custom relay status note")
+
+    let customTOML = """
+    # model_provider = "openai"
+    model_provider = "relay_proxy"
+    [model_providers.relay_proxy]
+    base_url = "https://relay.example.com/v1"
+    """
+    try expect(CodexParser.detectCustomModelProvider(fromConfigTOML: customTOML) == "relay_proxy", "should detect custom model_provider")
+
+    let officialTOML = """
+    model_provider = "openai"
+    [profiles.work]
+    model_provider = "ignored_inside_section"
+    """
+    try expect(CodexParser.detectCustomModelProvider(fromConfigTOML: officialTOML) == nil, "official openai should return nil")
+}
+
+check("CodexParser falls back to rateLimitsByLimitId when top-level rateLimits has empty windows") {
+    let ndjson = """
+    {"id":2,"result":{"account":{"type":"chatgpt","email":"dev@example.com","planType":"plus"}}}
+    {"id":3,"result":{"rateLimits":{"limitId":"codex","primary":null,"secondary":null},"rateLimitsByLimitId":{"codex_alt":{"limitId":"codex_alt","primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":1798297981}}}}}
+    """
+    let snap = try CodexParser.parseAppServerNDJSON(ndjson)
+    try expect(snap.groups[0].windows.count == 1, "expected 1 window from rateLimitsByLimitId")
+    try expect(snap.groups[0].windows[0].remainingPercent == 75, "expected 75% left")
+}
+
 check("ClaudeParser parses Pro/Max subscription windows") {
     let sample = """
     Current session: 12% used · resets 7pm (Asia/Shanghai)

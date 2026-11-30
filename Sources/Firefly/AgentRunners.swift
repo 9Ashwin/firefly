@@ -118,6 +118,11 @@ enum AgentCLIRunner {
                 let out = try await runCodexAppServer(binary: binary, timeoutSeconds: 12)
                 return try CodexParser.parseAppServerNDJSON(out, now: Date())
             } catch let appServerError {
+                // If user configured a custom third-party relay in ~/.codex/config.toml,
+                // show a clean neutral API/relay note rather than a warning or stale rollout.
+                if let customProvider = detectCustomCodexProvider() {
+                    return CodexParser.customProviderSnapshot(providerName: customProvider, now: Date())
+                }
                 // Fallback for older codex CLI builds (without app-server) or transient RPC errors:
                 // read the latest rate_limits snapshot from local Codex CLI session rollouts.
                 if let fallback = readLatestCodexSessionRollout() {
@@ -316,7 +321,8 @@ enum AgentCLIRunner {
                 process.standardOutput = stdoutPipe
                 process.standardError = stderrPipe
 
-                let collected = LockedBox("")
+                let collectedData = LockedBox(Data())
+                let sentFollowUp = LockedBox(false)
                 let gotId2 = LockedBox(false)
                 let gotId3 = LockedBox(false)
                 let done = DispatchSemaphore(value: 0)
@@ -329,6 +335,22 @@ enum AgentCLIRunner {
                     }
                 }
 
+                let followUpRequests = """
+                {"jsonrpc":"2.0","method":"initialized","params":{}}
+                {"jsonrpc":"2.0","id":2,"method":"account/read","params":{}}
+                {"jsonrpc":"2.0","id":3,"method":"account/rateLimits/read","params":{}}
+
+                """
+
+                let sendFollowUpOnce: @Sendable () -> Void = {
+                    if !sentFollowUp.get() {
+                        sentFollowUp.set(true)
+                        if let payload = followUpRequests.data(using: .utf8) {
+                            try? stdinPipe.fileHandleForWriting.write(contentsOf: payload)
+                        }
+                    }
+                }
+
                 stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
                     let chunk = handle.availableData
                     if chunk.isEmpty {
@@ -336,34 +358,29 @@ enum AgentCLIRunner {
                         finishOnce()
                         return
                     }
-                    if let text = String(data: chunk, encoding: .utf8) {
-                        let updated = collected.get() + text
-                        collected.set(updated)
+                    // Accumulate raw bytes so multi-byte UTF-8 sequences split across chunks
+                    // (e.g. non-ASCII macOS hostnames) are never dropped.
+                    var buffer = collectedData.get()
+                    buffer.append(chunk)
+                    collectedData.set(buffer)
 
-                        // Only inspect complete newline-terminated JSON lines so we never
-                        // terminate codex app-server mid-line while a response is still streaming.
-                        let completePrefix: Substring
-                        if let lastNL = updated.lastIndex(of: "\n") {
-                            completePrefix = updated[..<lastNL]
-                        } else {
-                            completePrefix = ""
+                    // Only inspect complete newline-terminated JSON lines so we never
+                    // terminate codex app-server mid-line while a response is still streaming.
+                    guard let lastNL = buffer.lastIndex(of: 0x0A) else { return }
+                    let completeText = String(decoding: buffer[..<lastNL], as: UTF8.self)
+                    for line in completeText.split(separator: "\n") {
+                        guard let data = String(line).data(using: .utf8),
+                              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                              let idVal = obj["id"] as? Int else {
+                            continue
                         }
-
-                        if !completePrefix.isEmpty {
-                            for line in completePrefix.split(separator: "\n") {
-                                guard let data = String(line).data(using: .utf8),
-                                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                                      let idVal = obj["id"] as? Int else {
-                                    continue
-                                }
-                                if idVal == 2 { gotId2.set(true) }
-                                if idVal == 3 { gotId3.set(true) }
-                            }
-                            if gotId2.get() && gotId3.get() {
-                                handle.readabilityHandler = nil
-                                finishOnce()
-                            }
-                        }
+                        if idVal == 1 { sendFollowUpOnce() }
+                        if idVal == 2 { gotId2.set(true) }
+                        if idVal == 3 { gotId3.set(true) }
+                    }
+                    if gotId2.get() && gotId3.get() {
+                        handle.readabilityHandler = nil
+                        finishOnce()
                     }
                 }
 
@@ -375,18 +392,25 @@ enum AgentCLIRunner {
                     return
                 }
 
-                let requests = """
-                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"firefly","version":"0.2.2"}}}
-                {"jsonrpc":"2.0","method":"initialized","params":{}}
-                {"jsonrpc":"2.0","id":2,"method":"account/read","params":{}}
-                {"jsonrpc":"2.0","id":3,"method":"account/rateLimits/read","params":{}}
+                let initRequest = """
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"firefly","version":"0.2.3"}}}
 
                 """
-                if let payload = requests.data(using: .utf8) {
-                    stdinPipe.fileHandleForWriting.write(payload)
+                if let payload = initRequest.data(using: .utf8) {
+                    try? stdinPipe.fileHandleForWriting.write(contentsOf: payload)
                 }
 
+                // Fallback timer in case an older server expects `initialized` before responding to `initialize`.
+                let followUpFallback = DispatchWorkItem {
+                    sendFollowUpOnce()
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(
+                    deadline: .now() + 1.5,
+                    execute: followUpFallback
+                )
+
                 let waitResult = done.wait(timeout: .now() + timeoutSeconds)
+                followUpFallback.cancel()
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
                 try? stdinPipe.fileHandleForWriting.close()
                 if process.isRunning {
@@ -394,7 +418,7 @@ enum AgentCLIRunner {
                 }
                 process.waitUntilExit()
 
-                let output = collected.get()
+                let output = String(decoding: collectedData.get(), as: UTF8.self)
                 if waitResult == .timedOut && !gotId3.get() {
                     continuation.resume(throwing: AgentRunnerError.timedOut(.codex))
                     return
@@ -404,17 +428,27 @@ enum AgentCLIRunner {
         }
     }
 
+    private static func codexHomeURL() -> URL {
+        if let envHome = ProcessInfo.processInfo.environment["CODEX_HOME"], !envHome.isEmpty {
+            return URL(fileURLWithPath: envHome, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
+    }
+
+    /// Reads `~/.codex/config.toml` to detect a custom third-party `model_provider` or `base_url`.
+    private static func detectCustomCodexProvider() -> String? {
+        let configURL = codexHomeURL().appendingPathComponent("config.toml")
+        guard let content = try? String(contentsOf: configURL, encoding: .utf8) else {
+            return nil
+        }
+        return CodexParser.detectCustomModelProvider(fromConfigTOML: content)
+    }
+
     /// Scans the most recently modified local Codex rollout JSONL files (`~/.codex/sessions/`)
     /// for the latest `rate_limits` record as a fallback when `codex app-server` is unavailable.
     private static func readLatestCodexSessionRollout() -> ProviderQuotaSnapshot? {
         let fm = FileManager.default
-        let codexHome: URL
-        if let envHome = ProcessInfo.processInfo.environment["CODEX_HOME"], !envHome.isEmpty {
-            codexHome = URL(fileURLWithPath: envHome, isDirectory: true)
-        } else {
-            codexHome = fm.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
-        }
-        let sessionsDir = codexHome.appendingPathComponent("sessions", isDirectory: true)
+        let sessionsDir = codexHomeURL().appendingPathComponent("sessions", isDirectory: true)
         guard fm.fileExists(atPath: sessionsDir.path) else { return nil }
 
         guard let enumerator = fm.enumerator(

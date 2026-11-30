@@ -13,11 +13,13 @@ public enum CodexParser {
 
     private struct ResultPayload: Decodable {
         let account: AccountInfo?
+        let requiresOpenaiAuth: Bool?
         let rateLimits: RateLimitBucket?
         let rateLimitsByLimitId: [String: RateLimitBucket]?
 
         enum CodingKeys: String, CodingKey {
             case account
+            case requiresOpenaiAuth, requires_openai_auth
             case rateLimits, rate_limits
             case rateLimitsByLimitId, rate_limits_by_limit_id
         }
@@ -25,6 +27,8 @@ public enum CodexParser {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.account = try c.decodeIfPresent(AccountInfo.self, forKey: .account)
+            self.requiresOpenaiAuth = try c.decodeIfPresent(Bool.self, forKey: .requiresOpenaiAuth)
+                ?? c.decodeIfPresent(Bool.self, forKey: .requires_openai_auth)
             self.rateLimits = try c.decodeIfPresent(RateLimitBucket.self, forKey: .rateLimits)
                 ?? c.decodeIfPresent(RateLimitBucket.self, forKey: .rate_limits)
             self.rateLimitsByLimitId = try c.decodeIfPresent([String: RateLimitBucket].self, forKey: .rateLimitsByLimitId)
@@ -98,10 +102,28 @@ public enum CodexParser {
             } else {
                 throw DecodingError.keyNotFound(CodingKeys.usedPercent, .init(codingPath: decoder.codingPath, debugDescription: "Missing usedPercent"))
             }
-            self.windowDurationMins = try c.decodeIfPresent(Int.self, forKey: .windowDurationMins)
-                ?? c.decodeIfPresent(Int.self, forKey: .window_minutes)
-            self.resetsAt = try c.decodeIfPresent(Double.self, forKey: .resetsAt)
-                ?? c.decodeIfPresent(Double.self, forKey: .resets_at)
+            if let v = try? c.decodeIfPresent(Int.self, forKey: .windowDurationMins) {
+                self.windowDurationMins = v
+            } else if let v = try? c.decodeIfPresent(Double.self, forKey: .windowDurationMins) {
+                self.windowDurationMins = Int(v.rounded())
+            } else if let v = try? c.decodeIfPresent(Int.self, forKey: .window_minutes) {
+                self.windowDurationMins = v
+            } else if let v = try? c.decodeIfPresent(Double.self, forKey: .window_minutes) {
+                self.windowDurationMins = Int(v.rounded())
+            } else {
+                self.windowDurationMins = nil
+            }
+            if let ts = try? c.decodeIfPresent(Double.self, forKey: .resetsAt) {
+                self.resetsAt = ts
+            } else if let ts = try? c.decodeIfPresent(Double.self, forKey: .resets_at) {
+                self.resetsAt = ts
+            } else if let iso = (try? c.decodeIfPresent(String.self, forKey: .resetsAt))
+                ?? (try? c.decodeIfPresent(String.self, forKey: .resets_at)),
+                let parsed = AgyParser.parseResetDate(iso) {
+                self.resetsAt = parsed.timeIntervalSince1970
+            } else {
+                self.resetsAt = nil
+            }
         }
     }
 
@@ -126,6 +148,7 @@ public enum CodexParser {
         var email: String?
         var accountType: String?
         var accountPlan: String?
+        var requiresOpenaiAuth: Bool?
         var sawAccountReply = false
         var bucket: RateLimitBucket?
         var rpcErrorMessage: String?
@@ -143,15 +166,26 @@ public enum CodexParser {
             if env.id == 2 {
                 sawAccountReply = true
             }
+            if let reqAuth = result.requiresOpenaiAuth {
+                requiresOpenaiAuth = reqAuth
+            }
             if let acct = result.account {
                 if let t = acct.type, !t.isEmpty { accountType = t }
                 if let e = acct.email, !e.isEmpty { email = e }
                 if let p = acct.planType, !p.isEmpty { accountPlan = p }
             }
-            if let rl = result.rateLimits {
+            if let rl = result.rateLimits, !extractWindows(from: rl).isEmpty {
                 bucket = rl
-            } else if let map = result.rateLimitsByLimitId, let first = map["codex"] ?? map.values.first {
-                bucket = first
+            } else if let map = result.rateLimitsByLimitId {
+                if let codexBucket = map["codex"], !extractWindows(from: codexBucket).isEmpty {
+                    bucket = codexBucket
+                } else if let anyBucket = map.values.first(where: { !extractWindows(from: $0).isEmpty }) {
+                    bucket = anyBucket
+                } else if bucket == nil {
+                    bucket = result.rateLimits ?? map["codex"] ?? map.values.first
+                }
+            } else if let rl = result.rateLimits, bucket == nil {
+                bucket = rl
             }
         }
 
@@ -173,6 +207,10 @@ public enum CodexParser {
                 plan: planDisplay,
                 groups: [group]
             )
+        }
+
+        if requiresOpenaiAuth == false {
+            return customProviderSnapshot(providerName: nil, now: now)
         }
 
         if let accountType, accountType.lowercased().contains("api") {
@@ -220,6 +258,102 @@ public enum CodexParser {
         }
 
         throw QuotaParserError.noQuotaRowsFound
+    }
+
+    /// Creates a neutral non-error snapshot for custom third-party relay / API providers configured in `~/.codex/config.toml`.
+    public static func customProviderSnapshot(providerName: String?, now: Date = Date()) -> ProviderQuotaSnapshot {
+        let note = "当前为自定义中转 / API 模式，无官方周期限额"
+        let subtitle: String? = providerName.flatMap { $0.isEmpty ? nil : $0 }
+        let group = QuotaGroup(
+            provider: .codex,
+            name: "Codex",
+            subtitle: subtitle,
+            plan: "API",
+            statusNote: note,
+            windows: []
+        )
+        return ProviderQuotaSnapshot(
+            provider: .codex,
+            fetchedAt: now,
+            account: subtitle,
+            plan: "API",
+            groups: [group],
+            statusNote: note
+        )
+    }
+
+    /// Detects whether `~/.codex/config.toml` points to a non-OpenAI `model_provider` or custom `base_url`.
+    /// Returns the provider name (or `"自定义中转"`) when a third-party relay is configured, or `nil` for official OpenAI.
+    public static func detectCustomModelProvider(fromConfigTOML toml: String) -> String? {
+        var inTopLevel = true
+        var configuredProvider: String?
+        var topLevelBaseURL: String?
+
+        for rawLine in toml.split(whereSeparator: \.isNewline) {
+            let stripped = stripTOMLComment(String(rawLine)).trimmingCharacters(in: .whitespaces)
+            guard !stripped.isEmpty else { continue }
+
+            if stripped.hasPrefix("[") && stripped.hasSuffix("]") {
+                inTopLevel = false
+                continue
+            }
+
+            guard inTopLevel, let eq = stripped.firstIndex(of: "=") else { continue }
+            let key = stripped[..<eq].trimmingCharacters(in: .whitespaces).lowercased()
+            let val = unquoteTOMLString(String(stripped[stripped.index(after: eq)...]))
+
+            if key == "model_provider", !val.isEmpty {
+                configuredProvider = val
+            } else if (key == "openai_base_url" || key == "base_url"), !val.isEmpty {
+                topLevelBaseURL = val
+            }
+        }
+
+        if let provider = configuredProvider, provider.lowercased() != "openai" {
+            return provider
+        }
+
+        if let url = topLevelBaseURL?.lowercased(),
+           !url.contains("api.openai.com"),
+           !url.contains("chatgpt.com") {
+            return "自定义中转"
+        }
+
+        return nil
+    }
+
+    private static func stripTOMLComment(_ line: String) -> String {
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        for idx in line.indices {
+            let ch = line[idx]
+            if escaped {
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inDouble {
+                escaped = true
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+            } else if ch == "'" && !inDouble {
+                inSingle.toggle()
+            } else if ch == "#" && !inSingle && !inDouble {
+                return String(line[..<idx])
+            }
+        }
+        return line
+    }
+
+    private static func unquoteTOMLString(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        if (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\""))
+            || (trimmed.hasPrefix("'") && trimmed.hasSuffix("'")) {
+            return String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        return trimmed
     }
 
     /// Fallback parser for local Codex CLI session rollout files (`~/.codex/sessions/**/*.jsonl`).

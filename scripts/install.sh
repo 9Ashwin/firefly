@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Firefly"
 APP_BUNDLE="/Applications/${APP_NAME}.app"
 BUNDLE_ID="dev.ashwin.firefly"
-VERSION="0.2.2"
+VERSION="0.2.3"
 ICON_SRC="${ROOT_DIR}/assets/app-icon.png"
 
 echo "==> Building ${APP_NAME} (release)..."
