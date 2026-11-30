@@ -20,6 +20,10 @@
 
 > **Why Firefly?** — Quietly perched in your macOS menu bar, Firefly keeps your remaining quotas across Antigravity, OpenAI Codex, and Claude Code visible at a glance. Built with zero Electron and zero WebView, invoking only official local CLIs without touching OAuth tokens.
 
+| Light Mode (Native macOS Frosted Glass) | Dark Mode (Adaptive Appearance) |
+| :---: | :---: |
+| <img src="./docs/images/preview-light.png" alt="Firefly Light Mode Preview" width="360" /> | <img src="./docs/images/preview-dark.png" alt="Firefly Dark Mode Preview" width="360" /> |
+
 ---
 
 ## Supported Agent CLIs (Auto-Detected)

@@ -20,6 +20,10 @@
 
 > **为什么做 Firefly（萤火虫）？** — 像夏夜萤火虫的微光一样，安静常驻 macOS 顶部菜单栏，一眼看清你本机所有 AI Coding Agent 的剩余额度。零 Electron、零 WebView，严格通过各家官方 CLI 本机接口读取，绝不提取或代理任何 OAuth 凭证。
 
+| 浅色模式（macOS 原生毛玻璃） | 深色模式（自适应系统外观） |
+| :---: | :---: |
+| <img src="./docs/images/preview-light.png" alt="Firefly 浅色模式预览" width="360" /> | <img src="./docs/images/preview-dark.png" alt="Firefly 深色模式预览" width="360" /> |
+
 ---
 
 ## 支持的 Agent CLI（自动探测）

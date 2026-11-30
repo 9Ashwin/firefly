@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Firefly"
 BUNDLE_ID="dev.ashwin.firefly"
-VERSION="${1:-0.2.0}"
+VERSION="${1:-0.2.1}"
 VERSION="${VERSION#v}"
 ICON_SRC="${ROOT_DIR}/assets/app-icon.png"
 DIST_DIR="${ROOT_DIR}/dist"
@@ -100,7 +100,7 @@ DMG_STAGE="$(mktemp -d)"
 cp -R "${APP_BUNDLE}" "${DMG_STAGE}/"
 ln -s /Applications "${DMG_STAGE}/Applications"
 hdiutil create -volname "${APP_NAME}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_PATH}" >/dev/null
-rm -rf "${DMG_STAGE}"
+rm -rf "${DMG_STAGE}" "${APP_BUNDLE}"
 
 echo "==> Generating SHA256SUMS.txt..."
 (

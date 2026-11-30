@@ -45,7 +45,7 @@ struct PopoverView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
         }
-        .frame(width: 356, height: 440)
+        .frame(width: 356, height: 476)
         .background {
             ZStack {
                 VisualEffectBackdrop(material: .popover, blendingMode: .behindWindow, state: .active)
@@ -659,6 +659,6 @@ private struct CompactWindowBar: View {
         guard let resetsAt = window.resetsAt else { return "尚未开始" }
         let remaining = resetsAt.timeIntervalSince(now)
         if remaining <= 60 { return "即将重置" }
-        return "重置于 \(QuotaTimeFormatter.formatResetClock(resetsAt, now: now))（剩 \(QuotaTimeFormatter.formatCompactDuration(remaining))）"
+        return "\(QuotaTimeFormatter.formatResetClock(resetsAt, now: now)) 重置（\(QuotaTimeFormatter.formatCompactDuration(remaining))）"
     }
 }
