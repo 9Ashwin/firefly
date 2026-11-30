@@ -8,9 +8,12 @@
   <p><strong>Lightweight Native macOS Menu Bar Quota Monitor for Antigravity CLI</strong><br/>
   100% Native SwiftUI + AppKit · Authentic Frosted Glass · Cycle Burn-Down Curve · Zero Dependencies</p>
   <p>
-    <img src="https://img.shields.io/badge/macOS-14%2B-18181B?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+" />
+    <img src="https://img.shields.io/badge/macOS-14%2B_Universal_(Apple_Silicon_%26_Intel)-18181B?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+ Universal" />
     <img src="https://img.shields.io/badge/Swift-100%25_Native-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift Native" />
     <img src="https://img.shields.io/badge/License-MIT-2563EB?style=flat-square" alt="MIT License" />
+  </p>
+  <p>
+    <a href="https://github.com/9Ashwin/agy-quota/releases/latest">Download Release (macOS Universal .dmg / .zip)</a>
   </p>
 </div>
 
@@ -41,6 +44,15 @@
 
 ## Install
 
+### Option 1: Download Release (Recommended)
+1. Download `AgyQuota-macOS-Universal.dmg` from [GitHub Releases](https://github.com/9Ashwin/agy-quota/releases/latest) (supports Apple Silicon & Intel).
+2. Drag `AgyQuota.app` into `Applications`.
+3. Since releases are ad-hoc signed, clear quarantine on first launch if macOS prompts:
+```bash
+xattr -cr /Applications/AgyQuota.app && open /Applications/AgyQuota.app
+```
+
+### Option 2: Build from Source
 ```bash
 git clone https://github.com/9Ashwin/agy-quota.git
 cd agy-quota

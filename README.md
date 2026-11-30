@@ -8,9 +8,12 @@
   <p><strong>轻量原生 macOS 菜单栏 Antigravity 额度监控工具</strong><br/>
   纯 SwiftUI + AppKit 原生打造 · 真毛玻璃弹窗 · 燃尽趋势曲线 · 零第三方依赖</p>
   <p>
-    <img src="https://img.shields.io/badge/macOS-14%2B-18181B?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+" />
+    <img src="https://img.shields.io/badge/macOS-14%2B_Universal_(Apple_Silicon_%26_Intel)-18181B?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+ Universal" />
     <img src="https://img.shields.io/badge/Swift-100%25_Native-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift Native" />
     <img src="https://img.shields.io/badge/License-MIT-2563EB?style=flat-square" alt="MIT License" />
+  </p>
+  <p>
+    <a href="https://github.com/9Ashwin/agy-quota/releases/latest">下载 Release（macOS Universal .dmg / .zip）</a>
   </p>
 </div>
 
@@ -46,12 +49,16 @@
 
 ## 快速安装与构建
 
-### 环境要求
-- macOS 14.0+
-- Swift 6 工具链（Xcode 或 Command Line Tools）
-- 本机已安装并登录官方 `agy` CLI（终端执行 `agy -p "/usage"` 可正常输出额度）
+### 方式一：直接下载 Release（推荐）
+1. 前往 [GitHub Releases](https://github.com/9Ashwin/agy-quota/releases/latest) 下载 `AgyQuota-macOS-Universal.dmg`（支持 Apple Silicon & Intel）
+2. 打开 `.dmg` 将 `AgyQuota.app` 拖入 `Applications`
+3. 首次打开如遇未公证拦截，执行以下命令解除隔离后启动：
+```bash
+xattr -cr /Applications/AgyQuota.app && open /Applications/AgyQuota.app
+```
 
-### 构建、测试并安装到 `/Applications/AgyQuota.app`
+### 方式二：从源码构建安装
+- 环境要求：macOS 14.0+、Swift 6 工具链、已安装并登录官方 `agy` CLI（终端执行 `agy -p "/usage"` 可正常输出额度）
 
 ```bash
 git clone https://github.com/9Ashwin/agy-quota.git
