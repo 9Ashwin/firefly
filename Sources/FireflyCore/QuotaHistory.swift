@@ -2,9 +2,25 @@ import Foundation
 
 public struct QuotaHistoryData: Codable, Equatable, Sendable {
     public var series: [String: [QuotaPoint]]
+    public var pendingRollback: [String: QuotaPoint]
 
-    public init(series: [String: [QuotaPoint]] = [:]) {
+    public init(
+        series: [String: [QuotaPoint]] = [:],
+        pendingRollback: [String: QuotaPoint] = [:]
+    ) {
         self.series = series
+        self.pendingRollback = pendingRollback
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case series
+        case pendingRollback
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.series = try container.decodeIfPresent([String: [QuotaPoint]].self, forKey: .series) ?? [:]
+        self.pendingRollback = try container.decodeIfPresent([String: QuotaPoint].self, forKey: .pendingRollback) ?? [:]
     }
 }
 
@@ -13,6 +29,21 @@ public enum QuotaHistoryEngine {
     public static let cycleSlack: TimeInterval = 5 * 60
     public static let retention: TimeInterval = 30 * 24 * 3600
     public static let maxPointsPerWindow = 500
+
+    public static func normalizeAccount(_ account: String?) -> String? {
+        guard let trimmed = account?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed.lowercased()
+    }
+
+    public static func seriesKey(for window: QuotaWindow, account: String?) -> String {
+        if let normalized = normalizeAccount(account) {
+            return "\(window.id)@\(normalized)"
+        }
+        return window.id
+    }
 
     /// Detects stale backend replicas (specifically Antigravity) returning an older quota window
     /// after a newer window has already been observed and has not yet ended.
@@ -28,6 +59,13 @@ public enum QuotaHistoryEngine {
             && newestReset > incoming.at
     }
 
+    private static func isSameQuotaWindow(_ a: QuotaPoint, _ b: QuotaPoint) -> Bool {
+        guard let aReset = a.resetsAt, let bReset = b.resetsAt else {
+            return false
+        }
+        return abs(aReset.timeIntervalSince(bReset)) <= cycleSlack
+    }
+
     public static func reconcileAndRecord(
         providerSnapshot: ProviderQuotaSnapshot,
         history: inout QuotaHistoryData
@@ -38,7 +76,8 @@ public enum QuotaHistoryEngine {
         for group in providerSnapshot.groups {
             var sanitizedWindows: [QuotaWindow] = []
             for window in group.windows {
-                var points = history.series[window.id] ?? []
+                let key = seriesKey(for: window, account: providerSnapshot.account)
+                var points = history.series[key] ?? []
                 let incoming = QuotaPoint(
                     at: providerSnapshot.fetchedAt,
                     left: window.remainingPercent,
@@ -47,6 +86,23 @@ public enum QuotaHistoryEngine {
                 )
 
                 if filterStale, let newest = points.last, isStaleReplica(newest: newest, incoming: incoming) {
+                    if let pending = history.pendingRollback[key],
+                       isSameQuotaWindow(pending, incoming),
+                       let incomingStart = incoming.start {
+                        history.pendingRollback.removeValue(forKey: key)
+                        let invalidatedStartCutoff = incomingStart.addingTimeInterval(cycleSlack)
+                        points.removeAll { pt in
+                            guard let ptStart = pt.start, let ptReset = pt.resetsAt else { return false }
+                            return ptStart > invalidatedStartCutoff && ptReset > incoming.at
+                        }
+                        appendPoint(incoming, to: &points, now: providerSnapshot.fetchedAt)
+                        history.series[key] = points
+                        sanitizedWindows.append(window)
+                        continue
+                    }
+
+                    history.pendingRollback[key] = incoming
+                    let preservedResetRaw = newest.resetsAt.map { ISO8601DateFormatter().string(from: $0) } ?? window.resetRaw
                     let preserved = QuotaWindow(
                         provider: window.provider,
                         group: window.group,
@@ -54,17 +110,18 @@ public enum QuotaHistoryEngine {
                         kind: window.kind,
                         remainingPercent: newest.left,
                         resetsAt: newest.resetsAt,
-                        resetRaw: window.resetRaw
+                        resetRaw: preservedResetRaw
                     )
                     sanitizedWindows.append(preserved)
                     continue
                 }
 
+                history.pendingRollback.removeValue(forKey: key)
                 sanitizedWindows.append(window)
 
                 guard window.resetsAt != nil else { continue }
                 appendPoint(incoming, to: &points, now: providerSnapshot.fetchedAt)
-                history.series[window.id] = points
+                history.series[key] = points
             }
 
             sanitizedGroups.append(
@@ -92,10 +149,11 @@ public enum QuotaHistoryEngine {
 
     public static func currentCyclePoints(
         for window: QuotaWindow,
+        account: String? = nil,
         in history: QuotaHistoryData
     ) -> [QuotaPoint] {
         guard let targetReset = window.resetsAt else { return [] }
-        let points = history.series[window.id] ?? []
+        let points = history.series[seriesKey(for: window, account: account)] ?? []
         guard !points.isEmpty else { return [] }
 
         let targetStart = window.startsAt

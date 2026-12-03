@@ -9,7 +9,12 @@ public enum ClaudeParser {
 
     /// Parses stdout of `claude -p "/usage"`.
     /// Supports both Claude Pro/Max subscription windows and API-key / custom-gateway session-only output.
-    public static func parse(_ rawOutput: String, now: Date = Date(), defaultTimeZone: TimeZone = .current) throws -> ProviderQuotaSnapshot {
+    public static func parse(
+        _ rawOutput: String,
+        now: Date = Date(),
+        defaultTimeZone: TimeZone = .current,
+        account: String? = nil
+    ) throws -> ProviderQuotaSnapshot {
         let cleaned = AgyParser.stripANSI(rawOutput)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -54,15 +59,19 @@ public enum ClaudeParser {
         }
 
         if !windows.isEmpty {
+            let normalizedAccount = account?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanAccount = (normalizedAccount?.isEmpty == false) ? normalizedAccount : nil
             let group = QuotaGroup(
                 provider: .claudeCode,
                 name: "Claude Code",
+                subtitle: cleanAccount,
                 plan: "Subscription",
                 windows: windows
             )
             return ProviderQuotaSnapshot(
                 provider: .claudeCode,
                 fetchedAt: now,
+                account: cleanAccount,
                 plan: "Subscription",
                 groups: [group]
             )

@@ -388,6 +388,7 @@ private struct ProviderSectionView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .tracking(0.5)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
 
                         if providerSnapshot.groups.count > 1 {
                             Text("\(providerSnapshot.groups.count)")
@@ -400,19 +401,23 @@ private struct ProviderSectionView: View {
                                     Capsule()
                                         .fill(QuotaPalette.subtleSurface(colorScheme))
                                 )
+                                .fixedSize()
                         }
 
-                        Spacer()
+                        Spacer(minLength: 8)
 
                         if collapsed {
                             Text(collapsedProviderSummary)
                                 .font(.system(size: 11, weight: .medium))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
-                        } else if let plan = providerSnapshot.plan {
-                            Text(plan)
+                        } else if let meta = headerMetadataText {
+                            Text(meta)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(meta)
                         }
 
                         Image(systemName: "chevron.down")
@@ -450,6 +455,7 @@ private struct ProviderSectionView: View {
                             }
                             GroupBlockView(
                                 group: group,
+                                account: providerSnapshot.account,
                                 store: store,
                                 showGroupHeader: providerSnapshot.groups.count > 1 || group.subtitle != nil
                             )
@@ -490,6 +496,27 @@ private struct ProviderSectionView: View {
         }
     }
 
+    private var headerMetadataText: String? {
+        let accountShownInSingleGroup = providerSnapshot.groups.count == 1
+            && providerSnapshot.groups.first?.subtitle == providerSnapshot.account
+        let rawAccount = accountShownInSingleGroup ? nil : providerSnapshot.account?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAccount = (rawAccount?.isEmpty == false) ? rawAccount : nil
+        let rawPlan = providerSnapshot.plan?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPlan = (rawPlan?.isEmpty == false) ? rawPlan : nil
+
+        switch (cleanAccount, cleanPlan) {
+        case (let acct?, let plan?):
+            return "\(acct) · \(plan)"
+        case (let acct?, nil):
+            return acct
+        case (nil, let plan?):
+            return plan
+        case (nil, nil):
+            return nil
+        }
+    }
+
     private var collapsedProviderSummary: String {
         let ws = providerSnapshot.allWindows
         if ws.isEmpty {
@@ -504,6 +531,7 @@ private struct ProviderSectionView: View {
 /// Individual model-pool block inside a provider's white card (supports folding).
 private struct GroupBlockView: View {
     let group: QuotaGroup
+    let account: String?
     let store: QuotaStore
     let showGroupHeader: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -557,7 +585,7 @@ private struct GroupBlockView: View {
                     if let chartWindow = primaryChartWindow {
                         BurnDownChartView(
                             window: chartWindow,
-                            points: store.cyclePoints(for: chartWindow),
+                            points: store.cyclePoints(for: chartWindow, account: account),
                             mode: store.displayMode,
                             now: store.now
                         )

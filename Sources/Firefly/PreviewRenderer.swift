@@ -55,6 +55,7 @@ enum PreviewRenderer {
         let agySnap = ProviderQuotaSnapshot(
             provider: .antigravity,
             fetchedAt: now,
+            account: "alex@example.com",
             groups: [
                 QuotaGroup(provider: .antigravity, name: "Gemini Models", windows: [agyGemini5h, agyGemini7d]),
                 QuotaGroup(provider: .antigravity, name: "Claude and GPT models", windows: [agyClaude5h, agyClaude7d])
@@ -83,7 +84,8 @@ enum PreviewRenderer {
         // Populate realistic burn-down curves for Gemini 7d and Codex Monthly
         var history = QuotaHistoryData()
         if let gStart = agyGemini7d.startsAt {
-            history.series[agyGemini7d.id] = [
+            let key = QuotaHistoryEngine.seriesKey(for: agyGemini7d, account: agySnap.account)
+            history.series[key] = [
                 QuotaPoint(at: gStart.addingTimeInterval(6 * 3600), left: 96, start: gStart, resetsAt: agy7dReset),
                 QuotaPoint(at: gStart.addingTimeInterval(22 * 3600), left: 82, start: gStart, resetsAt: agy7dReset),
                 QuotaPoint(at: gStart.addingTimeInterval(40 * 3600), left: 66, start: gStart, resetsAt: agy7dReset),
@@ -91,7 +93,8 @@ enum PreviewRenderer {
             ]
         }
         if let cStart = codexMonth.startsAt {
-            history.series[codexMonth.id] = [
+            let key = QuotaHistoryEngine.seriesKey(for: codexMonth, account: codexSnap.account)
+            history.series[key] = [
                 QuotaPoint(at: cStart.addingTimeInterval(2 * 24 * 3600), left: 97, start: cStart, resetsAt: codexMonthReset),
                 QuotaPoint(at: cStart.addingTimeInterval(5 * 24 * 3600), left: 91, start: cStart, resetsAt: codexMonthReset),
                 QuotaPoint(at: now, left: 84, start: cStart, resetsAt: codexMonthReset)

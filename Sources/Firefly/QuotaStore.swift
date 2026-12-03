@@ -182,8 +182,9 @@ final class QuotaStore {
         observeSystemWake()
 
         let shouldInitialFetch: Bool
-        if let fetchedAt = snapshot?.fetchedAt {
-            shouldInitialFetch = Date().timeIntervalSince(fetchedAt) >= 120
+        if let snapshot {
+            let missingAgyAccount = snapshot.providers.contains { $0.provider == .antigravity && $0.account == nil }
+            shouldInitialFetch = missingAgyAccount || Date().timeIntervalSince(snapshot.fetchedAt) >= 120
         } else {
             shouldInitialFetch = true
         }
@@ -280,8 +281,9 @@ final class QuotaStore {
         persistence.saveHistory(updatedHistory)
     }
 
-    func cyclePoints(for window: QuotaWindow) -> [QuotaPoint] {
-        QuotaHistoryEngine.currentCyclePoints(for: window, in: history)
+    func cyclePoints(for window: QuotaWindow, account: String? = nil) -> [QuotaPoint] {
+        let resolvedAccount = account ?? snapshot?.providers.first(where: { $0.provider == window.provider })?.account
+        return QuotaHistoryEngine.currentCyclePoints(for: window, account: resolvedAccount, in: history)
     }
 
     private func rescheduleAutoRefresh() {

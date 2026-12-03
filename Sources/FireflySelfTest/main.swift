@@ -212,6 +212,139 @@ check("ReleaseVerification checks SemVer, trusted URLs and SHA256SUMS.txt") {
     )
 }
 
+check("AgyParser extracts latest logged-in account from log text and attaches it to snapshot") {
+    let multiLog = """
+    I1203 10:27:40.684114     154 server_oauth.go:226] OAuth: authenticated successfully as old@example.com
+    I1203 10:28:13.502838     687 server_oauth.go:221] applyAuthResult: email=new@example.com, authMethod=consumer, quotaProject=
+    """
+    try expect(AgyParser.extractAccount(fromLogText: multiLog) == "new@example.com", "expected latest account")
+
+    let oauthOnlyLog = "I1203 10:27:40.684114 154 server_oauth.go:226] OAuth: authenticated successfully as oauth@example.com;"
+    try expect(AgyParser.extractAccount(fromLogText: oauthOnlyLog) == "oauth@example.com", "expected oauth fallback account")
+
+    let invalidLog = """
+    applyAuthResult: email=<nil>, authMethod=consumer
+    applyAuthResult: email=invalid_without_at, authMethod=consumer
+    """
+    try expect(AgyParser.extractAccount(fromLogText: invalidLog) == nil, "invalid/nil accounts must return nil")
+
+    let tsv = "Gemini Models\tWeekly Limit Remaining\t87%\t2026-12-08T06:04:19Z\n"
+    let snap = try AgyParser.parse(tsv, account: "  new@example.com \n")
+    try expect(snap.account == "new@example.com", "expected trimmed account on snapshot")
+}
+
+check("QuotaHistoryEngine isolates account switching immediately on first poll") {
+    var history = QuotaHistoryData()
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    let laterReset = t0.addingTimeInterval(6 * 24 * 3600)
+    let earlierReset = t0.addingTimeInterval(4 * 24 * 3600)
+
+    let oldSnap = ProviderQuotaSnapshot(
+        provider: .antigravity,
+        fetchedAt: t0,
+        account: "old@example.com",
+        groups: [
+            QuotaGroup(provider: .antigravity, name: "Gemini Models", windows: [
+                QuotaWindow(provider: .antigravity, group: "Gemini Models", rawLabel: "Weekly", kind: .weekly, remainingPercent: 43, resetsAt: laterReset, resetRaw: "later")
+            ])
+        ]
+    )
+    let oldOut = QuotaHistoryEngine.reconcileAndRecord(providerSnapshot: oldSnap, history: &history)
+    try expect(oldOut.groups[0].windows[0].remainingPercent == 43, "old account should start at 43%")
+
+    let newSnap = ProviderQuotaSnapshot(
+        provider: .antigravity,
+        fetchedAt: t0.addingTimeInterval(60),
+        account: "new@example.com",
+        groups: [
+            QuotaGroup(provider: .antigravity, name: "Gemini Models", windows: [
+                QuotaWindow(provider: .antigravity, group: "Gemini Models", rawLabel: "Weekly", kind: .weekly, remainingPercent: 87, resetsAt: earlierReset, resetRaw: "earlier")
+            ])
+        ]
+    )
+    let newOut = QuotaHistoryEngine.reconcileAndRecord(providerSnapshot: newSnap, history: &history)
+    try expect(newOut.groups[0].windows[0].remainingPercent == 87, "new account must immediately show 87% on Poll 1")
+
+    let oldPoints = QuotaHistoryEngine.currentCyclePoints(for: oldOut.groups[0].windows[0], account: "old@example.com", in: history)
+    let newPoints = QuotaHistoryEngine.currentCyclePoints(for: newOut.groups[0].windows[0], account: "new@example.com", in: history)
+    try expect(oldPoints.count == 1 && oldPoints[0].left == 43, "old account cycle points must stay isolated")
+    try expect(newPoints.count == 1 && newPoints[0].left == 87, "new account cycle points must stay isolated")
+
+    // Switching back to old account keeps its isolated series intact
+    let oldSnapAgain = ProviderQuotaSnapshot(
+        provider: .antigravity,
+        fetchedAt: t0.addingTimeInterval(400),
+        account: "OLD@example.com",
+        groups: [
+            QuotaGroup(provider: .antigravity, name: "Gemini Models", windows: [
+                QuotaWindow(provider: .antigravity, group: "Gemini Models", rawLabel: "Weekly", kind: .weekly, remainingPercent: 41, resetsAt: laterReset, resetRaw: "later")
+            ])
+        ]
+    )
+    let oldAgainOut = QuotaHistoryEngine.reconcileAndRecord(providerSnapshot: oldSnapAgain, history: &history)
+    try expect(oldAgainOut.groups[0].windows[0].remainingPercent == 41, "switching back should update old account cleanly")
+    let oldPointsAfter = QuotaHistoryEngine.currentCyclePoints(for: oldAgainOut.groups[0].windows[0], account: "old@example.com", in: history)
+    try expect(oldPointsAfter.count == 2 && oldPointsAfter.last?.left == 41, "case-insensitive account key should append to old account series")
+}
+
+check("QuotaHistoryEngine confirms persistent earlier window on second consecutive poll when account is nil") {
+    var history = QuotaHistoryData()
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    let laterReset = t0.addingTimeInterval(6 * 24 * 3600)
+    let earlierReset = t0.addingTimeInterval(4 * 24 * 3600)
+
+    let initial = ProviderQuotaSnapshot(
+        provider: .antigravity,
+        fetchedAt: t0,
+        groups: [
+            QuotaGroup(provider: .antigravity, name: "Gemini Models", windows: [
+                QuotaWindow(provider: .antigravity, group: "Gemini Models", rawLabel: "Weekly", kind: .weekly, remainingPercent: 43, resetsAt: laterReset, resetRaw: "later")
+            ])
+        ]
+    )
+    _ = QuotaHistoryEngine.reconcileAndRecord(providerSnapshot: initial, history: &history)
+
+    // Poll 1: earlier window is preserved as transient stale replica
+    let poll1 = ProviderQuotaSnapshot(
+        provider: .antigravity,
+        fetchedAt: t0.addingTimeInterval(120),
+        groups: [
+            QuotaGroup(provider: .antigravity, name: "Gemini Models", windows: [
+                QuotaWindow(provider: .antigravity, group: "Gemini Models", rawLabel: "Weekly", kind: .weekly, remainingPercent: 87, resetsAt: earlierReset, resetRaw: "earlier")
+            ])
+        ]
+    )
+    let out1 = QuotaHistoryEngine.reconcileAndRecord(providerSnapshot: poll1, history: &history)
+    try expect(out1.groups[0].windows[0].remainingPercent == 43, "poll 1 earlier window should be held as pending rollback")
+
+    // Poll 2: consecutive earlier window confirms switch
+    let poll2 = ProviderQuotaSnapshot(
+        provider: .antigravity,
+        fetchedAt: t0.addingTimeInterval(240),
+        groups: [
+            QuotaGroup(provider: .antigravity, name: "Gemini Models", windows: [
+                QuotaWindow(provider: .antigravity, group: "Gemini Models", rawLabel: "Weekly", kind: .weekly, remainingPercent: 86, resetsAt: earlierReset, resetRaw: "earlier")
+            ])
+        ]
+    )
+    let out2 = QuotaHistoryEngine.reconcileAndRecord(providerSnapshot: poll2, history: &history)
+    try expect(out2.groups[0].windows[0].remainingPercent == 86, "poll 2 should confirm earlier window and emit 86%")
+
+    let pts = QuotaHistoryEngine.currentCyclePoints(for: out2.groups[0].windows[0], account: nil, in: history)
+    try expect(pts.count == 1 && pts[0].left == 86, "invalidated later-window points must be dropped on confirmation")
+}
+
+check("QuotaHistoryData decodes legacy JSON missing pendingRollback") {
+    let legacyJSON = """
+    {"series":{"antigravity|gemini models|7d":[{"at":"2026-12-03T02:00:00Z","left":44}]}}
+    """
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let decoded = try decoder.decode(QuotaHistoryData.self, from: Data(legacyJSON.utf8))
+    try expect(decoded.series.count == 1, "expected 1 legacy series")
+    try expect(decoded.pendingRollback.isEmpty, "expected empty pendingRollback for legacy JSON")
+}
+
 print("Summary: \(passed) passed, \(failed) failed")
 if failed > 0 {
     exit(1)

@@ -21,8 +21,17 @@ public enum AgyParser {
     private static let ansiPattern = #"\u{001B}\[[0-9;]*[A-Za-z]"#
     private static let rowPattern = #"^(.+?)\s{2,}(.+?)\s{2,}(\d+(?:\.\d+)?)%\s+(.+?)\s*$"#
     private static let datePattern = #"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})(?:\s+([A-Za-z0-9_+\-/:]+))?$"#
+    private static let authLogPatterns = [
+        #"applyAuthResult:\s*email=([^\s,;]+)"#,
+        #"authenticated successfully as\s+([^\s,;]+)"#,
+    ]
 
-    public static func parse(_ rawOutput: String, now: Date = Date(), defaultTimeZone: TimeZone = .current) throws -> ProviderQuotaSnapshot {
+    public static func parse(
+        _ rawOutput: String,
+        now: Date = Date(),
+        defaultTimeZone: TimeZone = .current,
+        account: String? = nil
+    ) throws -> ProviderQuotaSnapshot {
         let cleaned = stripANSI(rawOutput)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -90,7 +99,48 @@ public enum AgyParser {
         let groups = order.map { name in
             QuotaGroup(provider: .antigravity, name: name, windows: grouped[name] ?? [])
         }
-        return ProviderQuotaSnapshot(provider: .antigravity, fetchedAt: now, groups: groups)
+        let normalizedAccount = normalizeDisplayAccount(account)
+        return ProviderQuotaSnapshot(
+            provider: .antigravity,
+            fetchedAt: now,
+            account: normalizedAccount,
+            groups: groups
+        )
+    }
+
+    public static func extractAccount(fromLogText logText: String) -> String? {
+        let regexes = authLogPatterns.compactMap { try? NSRegularExpression(pattern: $0) }
+        guard !regexes.isEmpty else { return nil }
+
+        for rawLine in logText.split(whereSeparator: \.isNewline).reversed() {
+            let line = String(rawLine)
+            let nsLine = line as NSString
+            let range = NSRange(location: 0, length: nsLine.length)
+            for regex in regexes {
+                guard let match = regex.firstMatch(in: line, range: range),
+                      match.numberOfRanges >= 2 else {
+                    continue
+                }
+                var candidate = nsLine.substring(with: match.range(at: 1))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                while let last = candidate.last, ",;)".contains(last) {
+                    candidate.removeLast()
+                }
+                candidate = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !candidate.isEmpty && candidate != "<nil>" && candidate.contains("@") {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func normalizeDisplayAccount(_ account: String?) -> String? {
+        guard let trimmed = account?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     public static func classifyWindow(_ label: String) -> QuotaWindowKind {

@@ -105,13 +105,7 @@ enum AgentCLIRunner {
 
         switch provider {
         case .antigravity:
-            let out = try await runSimpleCommand(
-                provider: .antigravity,
-                binary: binary,
-                arguments: ["-p", "/usage", "--print-timeout", "20s"],
-                timeoutSeconds: 25
-            )
-            return try AgyParser.parse(out, now: Date())
+            return try await fetchAntigravityQuota(binary: binary)
 
         case .codex:
             do {
@@ -138,8 +132,79 @@ enum AgentCLIRunner {
                 arguments: ["-p", "/usage"],
                 timeoutSeconds: 15
             )
-            return try ClaudeParser.parse(out, now: Date())
+            return try ClaudeParser.parse(out, now: Date(), account: detectClaudeAccount())
         }
+    }
+
+    private static func fetchAntigravityQuota(binary: String) async throws -> ProviderQuotaSnapshot {
+        let logURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("firefly-agy-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: logURL) }
+
+        let out: String
+        let account: String?
+        do {
+            out = try await runSimpleCommand(
+                provider: .antigravity,
+                binary: binary,
+                arguments: ["--log-file", logURL.path, "-p", "/usage", "--print-timeout", "20s"],
+                timeoutSeconds: 25
+            )
+            if let data = try? Data(contentsOf: logURL) {
+                let logText = String(decoding: data, as: UTF8.self)
+                account = AgyParser.extractAccount(fromLogText: logText)
+            } else {
+                account = nil
+            }
+        } catch AgentRunnerError.nonZeroExit(_, let detail)
+            where detail.localizedCaseInsensitiveContains("log-file") {
+            out = try await runSimpleCommand(
+                provider: .antigravity,
+                binary: binary,
+                arguments: ["-p", "/usage", "--print-timeout", "20s"],
+                timeoutSeconds: 25
+            )
+            let cliLogURL = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".gemini/antigravity-cli/cli.log")
+            if let data = readTailData(of: cliLogURL, maxBytes: 256 * 1024) {
+                account = AgyParser.extractAccount(fromLogText: String(decoding: data, as: UTF8.self))
+            } else {
+                account = nil
+            }
+        }
+
+        return try AgyParser.parse(out, now: Date(), account: account)
+    }
+
+    private static func detectClaudeAccount() -> String? {
+        struct ClaudeConfigSnippet: Decodable {
+            struct OAuthAccount: Decodable {
+                let emailAddress: String?
+            }
+            let oauthAccount: OAuthAccount?
+        }
+
+        var candidates: [URL] = []
+        if let configDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"], !configDir.isEmpty {
+            candidates.append(
+                URL(fileURLWithPath: configDir, isDirectory: true).appendingPathComponent(".claude.json")
+            )
+        }
+        candidates.append(
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json")
+        )
+
+        let decoder = JSONDecoder()
+        for url in candidates {
+            guard let data = try? Data(contentsOf: url),
+                  let parsed = try? decoder.decode(ClaudeConfigSnippet.self, from: data),
+                  let email = parsed.oauthAccount?.emailAddress?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !email.isEmpty else {
+                continue
+            }
+            return email
+        }
+        return nil
     }
 
     private static func baseEnvironment(forBinary binary: String? = nil) -> [String: String] {
