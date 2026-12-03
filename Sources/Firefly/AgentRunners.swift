@@ -458,7 +458,7 @@ enum AgentCLIRunner {
                 }
 
                 let initRequest = """
-                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"firefly","version":"0.2.3"}}}
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"firefly","version":"0.2.4"}}}
 
                 """
                 if let payload = initRequest.data(using: .utf8) {
