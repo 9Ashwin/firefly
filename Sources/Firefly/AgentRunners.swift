@@ -147,7 +147,7 @@ enum AgentCLIRunner {
             out = try await runSimpleCommand(
                 provider: .antigravity,
                 binary: binary,
-                arguments: ["--log-file", logURL.path, "-p", "/usage", "--print-timeout", "20s"],
+                arguments: ["--log-file", logURL.path, "usage", "--json"],
                 timeoutSeconds: 25
             )
             if let data = try? Data(contentsOf: logURL) {
@@ -161,7 +161,7 @@ enum AgentCLIRunner {
             out = try await runSimpleCommand(
                 provider: .antigravity,
                 binary: binary,
-                arguments: ["-p", "/usage", "--print-timeout", "20s"],
+                arguments: ["usage", "--json"],
                 timeoutSeconds: 25
             )
             let cliLogURL = FileManager.default.homeDirectoryForCurrentUser

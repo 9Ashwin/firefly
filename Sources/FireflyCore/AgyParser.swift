@@ -19,13 +19,65 @@ public enum QuotaParserError: Error, LocalizedError, Equatable {
 
 public enum AgyParser {
     private static let ansiPattern = #"\u{001B}\[[0-9;]*[A-Za-z]"#
-    private static let rowPattern = #"^(.+?)\s{2,}(.+?)\s{2,}(\d+(?:\.\d+)?)%\s+(.+?)\s*$"#
     private static let datePattern = #"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})(?:\s+([A-Za-z0-9_+\-/:]+))?$"#
     private static let authLogPatterns = [
         #"applyAuthResult:\s*email=([^\s,;]+)"#,
         #"authenticated successfully as\s+([^\s,;]+)"#,
     ]
 
+    private struct UsageJSONEnvelope: Decodable {
+        let status: String?
+        let error: ErrorPayload?
+        let response: String?
+        let command: CommandPayload?
+    }
+
+    private struct ErrorPayload: Decodable {
+        let message: String?
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let text = try? container.decode(String.self) {
+                self.message = text
+            } else {
+                struct Object: Decodable { let message: String? }
+                self.message = (try? container.decode(Object.self))?.message
+            }
+        }
+    }
+
+    private struct CommandPayload: Decodable {
+        let name: String?
+        let data: UsageData?
+    }
+
+    private struct UsageData: Decodable {
+        let description: String?
+        let groups: [UsageGroup]?
+    }
+
+    private struct UsageGroup: Decodable {
+        let name: String
+        let description: String?
+        let buckets: [UsageBucket]?
+    }
+
+    private struct UsageBucket: Decodable {
+        let id: String?
+        let name: String?
+        let description: String?
+        let window: String?
+        let remainingFraction: Double?
+        let resetTime: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, name, description, window
+            case remainingFraction = "remaining_fraction"
+            case resetTime = "reset_time"
+        }
+    }
+
+    /// Parses JSON output from `agy usage --json`.
     public static func parse(
         _ rawOutput: String,
         now: Date = Date(),
@@ -33,63 +85,77 @@ public enum AgyParser {
         account: String? = nil
     ) throws -> ProviderQuotaSnapshot {
         let cleaned = stripANSI(rawOutput)
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-
         let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw QuotaParserError.emptyOutput
         }
 
-        let rowRegex = try NSRegularExpression(pattern: rowPattern)
+        let envelope: UsageJSONEnvelope
+        do {
+            envelope = try JSONDecoder().decode(UsageJSONEnvelope.self, from: Data(trimmed.utf8))
+        } catch {
+            throw QuotaParserError.invalidJSON
+        }
+
+        if let status = envelope.status?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !status.isEmpty,
+           status.caseInsensitiveCompare("SUCCESS") != .orderedSame {
+            let detail = [envelope.error?.message, envelope.response]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            if let detail {
+                throw NSError(
+                    domain: "AgyParser",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: detail]
+                )
+            }
+            throw QuotaParserError.invalidJSON
+        }
+
+        if let commandName = envelope.command?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !commandName.isEmpty,
+           commandName.caseInsensitiveCompare("usage") != .orderedSame {
+            throw QuotaParserError.invalidJSON
+        }
+
+        guard let rawGroups = envelope.command?.data?.groups else {
+            throw QuotaParserError.noQuotaRowsFound
+        }
+
         var order: [String] = []
         var grouped: [String: [QuotaWindow]] = [:]
 
-        for rawLine in cleaned.split(separator: "\n", omittingEmptySubsequences: true) {
-            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.caseInsensitiveCompare("Quota:") == .orderedSame {
-                continue
-            }
+        for rawGroup in rawGroups {
+            let groupName = rawGroup.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !groupName.isEmpty else { continue }
 
-            let parsedRow: (group: String, label: String, percentText: String, resetRaw: String)?
-            let tabFields = line.split(separator: "\t", omittingEmptySubsequences: false)
-                .map { String($0).trimmingCharacters(in: .whitespaces) }
+            for bucket in rawGroup.buckets ?? [] {
+                guard let fraction = bucket.remainingFraction, fraction.isFinite else { continue }
+                let percent = (min(1.0, max(0.0, fraction)) * 1000).rounded() / 10
+                let rawLabel = (bucket.name ?? bucket.window ?? bucket.id ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let kind = classifyWindow(window: bucket.window, label: rawLabel)
+                let resetRaw = (bucket.resetTime ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let resetsAt = resetRaw.isEmpty
+                    ? nil
+                    : parseResetDate(resetRaw, defaultTimeZone: defaultTimeZone)
 
-            if tabFields.count >= 4, tabFields[2].hasSuffix("%") {
-                parsedRow = (tabFields[0], tabFields[1], String(tabFields[2].dropLast()), tabFields[3])
-            } else {
-                let nsLine = line as NSString
-                let range = NSRange(location: 0, length: nsLine.length)
-                if let match = rowRegex.firstMatch(in: line, range: range), match.numberOfRanges == 5 {
-                    parsedRow = (
-                        nsLine.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces),
-                        nsLine.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces),
-                        nsLine.substring(with: match.range(at: 3)),
-                        nsLine.substring(with: match.range(at: 4)).trimmingCharacters(in: .whitespaces)
-                    )
-                } else {
-                    parsedRow = nil
+                if grouped[groupName] == nil {
+                    order.append(groupName)
                 }
-            }
-
-            guard let row = parsedRow, let percent = Double(row.percentText) else { continue }
-            let kind = classifyWindow(row.label)
-            let resetsAt = parseResetDate(row.resetRaw, defaultTimeZone: defaultTimeZone)
-
-            if grouped[row.group] == nil {
-                order.append(row.group)
-            }
-            grouped[row.group, default: []].append(
-                QuotaWindow(
-                    provider: .antigravity,
-                    group: row.group,
-                    rawLabel: row.label,
-                    kind: kind,
-                    remainingPercent: percent,
-                    resetsAt: resetsAt,
-                    resetRaw: row.resetRaw
+                grouped[groupName, default: []].append(
+                    QuotaWindow(
+                        provider: .antigravity,
+                        group: groupName,
+                        rawLabel: rawLabel.isEmpty ? kind.shortTitle : rawLabel,
+                        kind: kind,
+                        remainingPercent: percent,
+                        resetsAt: resetsAt,
+                        resetRaw: resetRaw
+                    )
                 )
-            )
+            }
         }
 
         guard !order.isEmpty else {
@@ -143,9 +209,26 @@ public enum AgyParser {
         return trimmed
     }
 
+    public static func classifyWindow(window: String?, label: String) -> QuotaWindowKind {
+        if let window = window?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !window.isEmpty {
+            switch window {
+            case "5h", "5hour", "5-hour", "five_hour", "five-hour", "five hour":
+                return .fiveHour
+            case "weekly", "7d", "7day", "7-day", "1w":
+                return .weekly
+            case "monthly", "30d", "30day", "30-day", "1m":
+                return .monthly
+            default:
+                break
+            }
+        }
+        return classifyWindow(label)
+    }
+
     public static func classifyWindow(_ label: String) -> QuotaWindowKind {
         let lower = label.lowercased()
-        if lower.contains("five hour") || lower.contains("5 hour") || lower.contains("5-hour") {
+        if lower == "5h" || lower.contains("five hour") || lower.contains("5 hour") || lower.contains("5-hour") {
             return .fiveHour
         }
         if lower.contains("weekly") || lower.contains("7 day") || lower.contains("7-day") {

@@ -37,21 +37,124 @@ func check(_ name: String, _ block: () throws -> Void) {
 
 print("Running FireflyCore tests...")
 
-check("AgyParser parses non-TTY TSV + ISO-8601 UTC output") {
+check("AgyParser parses agy usage --json structured output") {
     let sample = """
-    Gemini Models\tWeekly Limit Remaining\t51%\t2026-12-04T17:21:08Z
-    Gemini Models\tFive Hour Limit Remaining\t92%\t2026-11-30T10:20:27Z
-    Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z
-    Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z
+    {
+      "conversation_id": "",
+      "status": "SUCCESS",
+      "response": "ignored legacy text",
+      "command": {
+        "name": "usage",
+        "data": {
+          "description": "Within each group, models share a weekly limit and a 5-hour limit.",
+          "groups": [
+            {
+              "name": "Gemini Models",
+              "description": "Models within this group: Gemini",
+              "buckets": [
+                {
+                  "id": "gemini-weekly",
+                  "name": "Weekly Limit Remaining",
+                  "window": "weekly",
+                  "remaining_fraction": 0.2610335350036621,
+                  "reset_time": "2026-12-08T06:04:19Z"
+                },
+                {
+                  "id": "gemini-5h",
+                  "name": "Five Hour Limit Remaining",
+                  "window": "5h",
+                  "remaining_fraction": 0.6915907263755798,
+                  "reset_time": "2026-12-05T06:21:15Z"
+                }
+              ]
+            },
+            {
+              "name": "Claude and GPT models",
+              "buckets": [
+                {
+                  "id": "3p-weekly",
+                  "name": "Weekly Limit Remaining",
+                  "window": "weekly",
+                  "remaining_fraction": 0.3776220381259918,
+                  "reset_time": "2026-12-07T06:50:03Z"
+                },
+                {
+                  "id": "3p-5h",
+                  "name": "Five Hour Limit Remaining",
+                  "window": "5h",
+                  "remaining_fraction": 1,
+                  "reset_time": "1970-01-01T00:00:00Z"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
     """
     let now = Date(timeIntervalSince1970: 1_796_017_200)
     let snap = try AgyParser.parse(sample, now: now, defaultTimeZone: shanghaiTZ)
 
     try expect(snap.groups.count == 2, "expected 2 groups")
     try expect(snap.groups[0].displayName == "Gemini", "expected Gemini")
-    try expect(snap.groups[0].windows[0].kind == .fiveHour && snap.groups[0].windows[0].remainingPercent == 92, "expected 5h 92%")
-    try expect(snap.groups[0].windows[1].kind == .weekly && snap.groups[0].windows[1].remainingPercent == 51, "expected 7d 51%")
-    try expect(snap.groups[1].allNotStarted, "1970 sentinel should mark unused")
+    try expect(snap.groups[0].windows.map(\.kind) == [.fiveHour, .weekly], "expected sorted [5h, weekly]")
+    try expect(snap.groups[0].windows[0].remainingPercent == 69.2, "expected 5h 69.2%")
+    try expect(snap.groups[0].windows[0].formattedPercent(mode: .remaining) == "69.2%", "expected formatted remaining 69.2%")
+    try expect(snap.groups[0].windows[0].formattedPercent(mode: .used) == "30.8%", "expected formatted used 30.8%")
+    try expect(snap.groups[0].windows[1].remainingPercent == 26.1, "expected 7d 26.1%")
+    try expect(snap.groups[0].windows[1].formattedPercent(mode: .remaining) == "26.1%", "expected formatted remaining 26.1%")
+    try expect(snap.groups[0].windows[1].formattedPercent(mode: .used) == "73.9%", "expected formatted used 73.9%")
+    try expect(snap.groups[0].windows[0].resetsAt != nil && snap.groups[0].windows[1].resetsAt != nil, "expected valid reset dates")
+
+    try expect(snap.groups[1].displayName == "Claude & GPT", "expected Claude & GPT")
+    try expect(snap.groups[1].windows[0].kind == .fiveHour && snap.groups[1].windows[0].remainingPercent == 100 && snap.groups[1].windows[0].isNotStarted, "1970 sentinel should mark 5h unused")
+    try expect(snap.groups[1].windows[1].kind == .weekly && snap.groups[1].windows[1].remainingPercent == 37.8 && !snap.groups[1].allNotStarted, "expected weekly 37.8% active")
+
+    let unusedJSON = """
+    {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}
+    """
+    let unusedSnap = try AgyParser.parse(unusedJSON, now: now, defaultTimeZone: shanghaiTZ)
+    try expect(unusedSnap.groups.count == 1 && unusedSnap.groups[0].allNotStarted, "all 1970 buckets should mark group unused")
+}
+
+check("AgyParser rejects legacy text output and handles JSON error/empty envelopes") {
+    let legacyTSV = "Gemini Models\tWeekly Limit Remaining\t51%\t2026-12-04T17:21:08Z\n"
+    do {
+        _ = try AgyParser.parse(legacyTSV)
+        throw TestFailure(description: "legacy TSV should be rejected")
+    } catch let err as QuotaParserError {
+        try expect(err == .invalidJSON, "expected invalidJSON for legacy TSV, got \(err)")
+    }
+
+    do {
+        _ = try AgyParser.parse("  \n\t ")
+        throw TestFailure(description: "empty output should throw emptyOutput")
+    } catch let err as QuotaParserError {
+        try expect(err == .emptyOutput, "expected emptyOutput, got \(err)")
+    }
+
+    let errorJSON = #"{"status":"ERROR","error":"Not logged in"}"#
+    do {
+        _ = try AgyParser.parse(errorJSON)
+        throw TestFailure(description: "error JSON should throw")
+    } catch {
+        try expect(error.localizedDescription.contains("Not logged in"), "expected error message to mention Not logged in, got \(error.localizedDescription)")
+    }
+
+    let emptyGroupsJSON = #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}"#
+    do {
+        _ = try AgyParser.parse(emptyGroupsJSON)
+        throw TestFailure(description: "empty groups JSON should throw noQuotaRowsFound")
+    } catch let err as QuotaParserError {
+        try expect(err == .noQuotaRowsFound, "expected noQuotaRowsFound, got \(err)")
+    }
+}
+
+check("AgyParser classifies structured window keys and falls back to label") {
+    try expect(AgyParser.classifyWindow(window: "5h", label: "Custom") == .fiveHour, "expected 5h -> fiveHour")
+    try expect(AgyParser.classifyWindow(window: "weekly", label: "Custom") == .weekly, "expected weekly -> weekly")
+    try expect(AgyParser.classifyWindow(window: "monthly", label: "Custom") == .monthly, "expected monthly -> monthly")
+    try expect(AgyParser.classifyWindow(window: nil, label: "Five Hour Limit Remaining") == .fiveHour, "expected nil window fallback to label")
 }
 
 check("CodexParser parses app-server account/read + account/rateLimits/read NDJSON") {
@@ -228,8 +331,10 @@ check("AgyParser extracts latest logged-in account from log text and attaches it
     """
     try expect(AgyParser.extractAccount(fromLogText: invalidLog) == nil, "invalid/nil accounts must return nil")
 
-    let tsv = "Gemini Models\tWeekly Limit Remaining\t87%\t2026-12-08T06:04:19Z\n"
-    let snap = try AgyParser.parse(tsv, account: "  new@example.com \n")
+    let usageJSON = """
+    {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.87,"reset_time":"2026-12-08T06:04:19Z"}]}]}}}
+    """
+    let snap = try AgyParser.parse(usageJSON, account: "  new@example.com \n")
     try expect(snap.account == "new@example.com", "expected trimmed account on snapshot")
 }
 

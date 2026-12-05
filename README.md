@@ -32,7 +32,7 @@ Firefly 启动时自动扫描本机已安装的 CLI，只展示你实际装了�
 
 | Agent CLI | 读取方式 | 展示内容 |
 | --- | --- | --- |
-| **Antigravity (`agy`)** | 官方 `agy -p "/usage"` | Gemini / Claude & GPT 双池的 5 小时 & 7 天额度与重置时间（含过期副本防抖） |
+| **Antigravity (`agy`)** | 官方 `agy usage --json`（需 `agy >= 1.5.22`） | Gemini / Claude & GPT 双池的 5 小时 & 7 天额度与重置时间（含过期副本防抖） |
 | **OpenAI Codex (`codex`)** | 官方 `codex app-server` stdio JSON-RPC | 套餐类型（如 Pro 100 / Plus / Pro）及 5 小时 / 7 天 / 本月限额 |
 | **Claude Code (`claude`)** | 官方 `claude -p "/usage"` | 订阅账号的 5 小时 & 7 天限额；API / 按量接入自动识别并清晰标注 |
 

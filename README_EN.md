@@ -30,7 +30,7 @@
 
 | Agent CLI | Official Interface | What's Shown |
 | --- | --- | --- |
-| **Antigravity (`agy`)** | `agy -p "/usage"` | Gemini and Claude & GPT 5-hour & 7-day quotas (with stale-replica protection) |
+| **Antigravity (`agy`)** | `agy usage --json` (`agy >= 1.5.22`) | Gemini and Claude & GPT 5-hour & 7-day quotas (with stale-replica protection) |
 | **OpenAI Codex (`codex`)** | `codex app-server` stdio JSON-RPC | Plan badge (Pro 100 / Plus / Pro) and 5-hour / 7-day / Monthly limits |
 | **Claude Code (`claude`)** | `claude -p "/usage"` | Subscription 5-hour & 7-day windows, or clean API/pay-as-you-go status |
 
